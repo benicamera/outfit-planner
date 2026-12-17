@@ -237,6 +237,7 @@ Flows:
 - **Re-roll, keeping rejected outfits** (decided 2026-12-17). The user can ask for three new outfits until something is worn that day. Each re-roll adds a round; earlier rounds are kept and count against those outfits when learning taste.
 - **Record outfits worn outside the suggestions** (decided 2026-12-17). The user can record any valid outfit from the wardrobe as what they wore. It replaces the chosen suggestion as the day's taste and variety signal.
 - **Item photos are required** (decided 2026-12-17). Every item has a photo, and the image adapter passes the photos to the model as reference images, so the generated outfit looks like the user's own clothes. This rules out text-only image models for the generator adapter.
+- **The curator suggests no accessories** (decided 2026-12-17). `RuleBasedCurator` builds its combinations without accessories, because no rule scores them and each accessory would multiply the number of combinations. The user can still record an outfit with accessories as what they wore.
 
 ### Stack (decided 2026-12-17)
 
