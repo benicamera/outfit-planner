@@ -4,7 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import mimetypes
+import os
+import sys
+import tempfile
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 from outfit_planner.application.ports import Image
 from outfit_planner.domain.wardrobe import PhotoRef
@@ -14,11 +24,32 @@ UNKNOWN_MEDIA_TYPE = "application/octet-stream"
 
 def write_atomically(path: Path, data: bytes) -> None:
     """Writes a temporary file first and moves it into place, so a crash never leaves half
-    a file. The temporary name starts with a dot, so no pattern for real files matches it."""
+    a file. Each write has its own temporary file, so two writers never share one. Its name
+    starts with a dot and ends in `.tmp`, so no pattern for real files matches it."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_bytes(data)
-    temporary.replace(path)
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    temporary = Path(name)
+    try:
+        with os.fdopen(handle, "wb") as file:
+            file.write(data)
+        temporary.replace(path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+@contextmanager
+def folder_lock(directory: Path) -> Generator[None]:
+    """Holds an exclusive lock on the folder while the block runs, so a whole command reads
+    and writes its files alone. The system drops the lock if the process dies."""
+    directory.mkdir(parents=True, exist_ok=True)
+    with open(directory / ".lock", "a+b") as handle:
+        if sys.platform == "win32":
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
 
 
 class FilePhotoStore:

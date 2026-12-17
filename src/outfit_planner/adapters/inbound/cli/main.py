@@ -18,6 +18,7 @@ from outfit_planner.adapters.inbound.cli.format import (
     item_order,
 )
 from outfit_planner.adapters.outbound.persistence.json_files import CorruptStore
+from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.ports import Image, SourceUnavailable, WardrobeRepository
 from outfit_planner.bootstrap import App, build_app
 from outfit_planner.domain.errors import DayNotFound, DomainError, ItemNotFound
@@ -42,7 +43,8 @@ Command = Callable[[App, argparse.Namespace], str]
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        print(args.run(build_app(args.data_dir), args))
+        with folder_lock(args.data_dir):
+            print(args.run(build_app(args.data_dir), args))
     except DayNotFound as error:
         print(f"error: {error} has no outfits yet, run `today` first", file=sys.stderr)
         return 1
