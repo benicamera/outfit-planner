@@ -1,12 +1,21 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable
+from dataclasses import dataclass
 from datetime import date
 from typing import Protocol
 
 from outfit_planner.domain.context import Appointment, CurationContext, DailyWeather
 from outfit_planner.domain.suggestion import Candidate, DailySuggestion
-from outfit_planner.domain.wardrobe import ClothingItem, ItemId
+from outfit_planner.domain.wardrobe import ClothingItem, ItemId, PhotoRef
+
+
+@dataclass(frozen=True)
+class Image:
+    """A photo or a generated image."""
+
+    data: bytes
+    media_type: str
 
 
 class SourceUnavailable(Exception):
@@ -51,6 +60,14 @@ class OutfitCurator(Protocol):
     def candidates(self, ctx: CurationContext) -> Iterable[Candidate]:
         """Candidate outfits, best first. The domain decides which are valid."""
         ...
+
+
+class ItemPhotoStore(Protocol):
+    def put(self, photo: Image) -> PhotoRef:
+        """Stores the photo under the hash of its bytes and returns that reference."""
+        ...
+
+    def get(self, ref: PhotoRef) -> Image: ...
 
 
 class Clock(Protocol):

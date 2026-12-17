@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-from outfit_planner.application.ports import SourceUnavailable
+from outfit_planner.application.ports import Image, SourceUnavailable
 from outfit_planner.domain.context import Appointment, CurationContext, DailyWeather
 from outfit_planner.domain.errors import ItemNotFound
 from outfit_planner.domain.suggestion import Candidate, DailySuggestion
-from outfit_planner.domain.wardrobe import ClothingItem, ItemId
+from outfit_planner.domain.wardrobe import ClothingItem, ItemId, PhotoRef
 
 
 class InMemoryWardrobe:
@@ -77,6 +78,19 @@ class ScriptedCurator:
     def candidates(self, ctx: CurationContext) -> Iterable[Candidate]:
         self.seen.append(ctx)
         return list(self.proposals)
+
+
+class InMemoryPhotoStore:
+    def __init__(self) -> None:
+        self.photos: dict[PhotoRef, Image] = {}
+
+    def put(self, photo: Image) -> PhotoRef:
+        ref = PhotoRef(hashlib.sha256(photo.data).hexdigest())
+        self.photos[ref] = photo
+        return ref
+
+    def get(self, ref: PhotoRef) -> Image:
+        return self.photos[ref]
 
 
 @dataclass
