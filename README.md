@@ -2,7 +2,7 @@
 
 A web app that suggests what to wear. Every day it curates three outfits for you from your own clothing collection, and shows each one as an AI-generated image.
 
-> **Status:** early development. The curation logic works and has tests. There is no web UI yet.
+> **Status:** early development. You can use the app from a terminal. There is no web UI yet, and outfit images are not rendered yet.
 
 ## How it works
 
@@ -22,7 +22,11 @@ The app follows **hexagonal architecture** (ports and adapters): the domain and 
 
 - Python
 - Outfit images: an image-generation model such as FLUX
-- Web framework, database, weather and calendar sources, and tooling: _to be decided_
+- Command line: argparse
+- Storage: JSON files in a data folder
+- Weather: [Open-Meteo](https://open-meteo.com)
+- Tooling: uv, pytest, ruff, pyright
+- Web framework: _to be decided_
 
 ## Getting started
 
@@ -32,6 +36,31 @@ Install [uv](https://docs.astral.sh/uv/), then:
 uv sync
 uv run pytest
 ```
+
+## Usage
+
+The `outfit-planner` command keeps your data in `~/.outfit-planner`. To use another folder, set `OUTFIT_PLANNER_HOME` or pass `--data-dir`.
+
+Add each item with a photo, then ask for the day's outfits:
+
+```bash
+uv run outfit-planner add "blue jeans" --category bottom --warmth 3 --dress-code casual --photo jeans.jpg
+uv run outfit-planner items
+uv run outfit-planner today
+uv run outfit-planner choose 2
+```
+
+`today` curates the day once and shows the same three outfits after that. `reroll` offers three new outfits until you choose one. `wore ITEM...` records an outfit that was not suggested. Name an item by its id or by a prefix that only it has, as `items` shows. Run `uv run outfit-planner --help` to see every command.
+
+To get the weather, put your location in `settings.json` in the data folder:
+
+```json
+{
+  "location": {"latitude": 52.52, "longitude": 13.41, "timezone": "Europe/Berlin"}
+}
+```
+
+The time zone also decides which day is today. Without a location, the outfits are curated without the weather. Appointments are not read yet.
 
 ## License
 

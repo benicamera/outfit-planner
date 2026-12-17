@@ -22,10 +22,10 @@ Stack decisions so far:
 | Weather | Open-Meteo (no API key) |
 | Appointments | a private ICS feed URL (works for Google, Outlook, iCloud) |
 | Outfit images | Black Forest Labs API, FLUX.2 [pro], with the item photos as reference images |
-| Web framework / UI | **not decided yet**, deliberately deferred |
-| Database | **not decided yet**, deliberately deferred |
+| UI | CLI (argparse); the web framework is still undecided |
+| Database | JSON files in a data folder (`wardrobe.json`, `days/`, `photos/`), chosen for the CLI |
 
-The domain and application layers are implemented and tested with the in-memory fakes in `tests/fakes.py`. No adapters exist yet. Do not assume the web framework or the database: ask, or record the decision here once it is made.
+The domain and application layers are tested with the in-memory fakes in `tests/fakes.py`. The adapters so far are the CLI, file storage (JSON files and photos), the Open-Meteo weather and the system clock. The calendar and image adapters do not exist yet. Do not assume the web framework: ask, or record the decision here once it is made.
 
 ## Architecture: hexagonal (ports and adapters)
 
@@ -49,9 +49,9 @@ Curation (choosing three outfits from the wardrobe given history, weather, and a
 
 | Concern | Port (outbound) | Example adapters |
 | --- | --- | --- |
-| Clothing collection | wardrobe repository | database, in-memory fake |
+| Clothing collection | wardrobe repository | JSON file, in-memory fake |
 | Item photos (required, one per item) | item photo store | filesystem/object storage |
-| Daily suggestions, choices (= history) | suggestion repository | database, in-memory fake |
+| Daily suggestions, choices (= history) | suggestion repository | JSON files, in-memory fake |
 | Weather | weather provider | a weather API |
 | Appointments | calendar / appointment source | a calendar API, manual entry |
 | Curation | outfit curator | rule-based (in the domain), later an LLM |
@@ -68,8 +68,8 @@ src/outfit_planner/
   domain/          entities, value objects, rule-based curator (stdlib only)
   application/     ports.py (typing.Protocol) and one module per use case
   adapters/
-    inbound/       web/, scheduler/
-    outbound/      persistence/, weather/, calendar/, imaging/, curation/
+    inbound/       cli/, later web/ and scheduler/
+    outbound/      persistence/, storage/, weather/, calendar/, clock.py, later imaging/ and curation/
   config.py        settings file (JSON) parsed into domain settings
   bootstrap.py     composition root
 tests/             fakes.py (in-memory ports), domain/, application/, adapters/
@@ -84,4 +84,4 @@ The project is a uv project. Update this section if the commands change.
 - Run a single test: `uv run pytest tests/path/test_file.py::test_name`
 - Lint / format: `uv run ruff check .` and `uv run ruff format .`
 - Type check: `uv run pyright`
-- Run the app: not defined until the web framework is chosen.
+- Run the app: `uv run outfit-planner --help`
