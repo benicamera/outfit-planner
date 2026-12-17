@@ -72,3 +72,30 @@ def test_an_item_without_a_wash_cycle_is_never_in_the_wash() -> None:
     shoes = item("shoes", Category.SHOES)
 
     assert not shoes.in_laundry([on(day) for day in range(1, 20)], on(20))
+
+
+@pytest.mark.parametrize(
+    ("worn_on", "washed_on", "day", "in_laundry"),
+    [
+        ([], on(10), on(10), True),
+        ([], on(10), on(12), True),
+        ([], on(10), on(13), False),
+        ([on(8), on(9)], on(9), on(13), False),
+        ([on(9), on(14)], on(10), on(15), False),
+        ([on(14), on(15)], on(10), on(16), True),
+        ([on(1), on(2)], on(10), on(4), True),
+    ],
+)
+def test_a_hand_wash_takes_three_days_from_that_day_and_restarts_the_count(
+    worn_on: list[date], washed_on: date, day: date, in_laundry: bool
+) -> None:
+    assert SHIRT.wash(washed_on).in_laundry(worn_on, day) == in_laundry
+
+
+def test_washing_keeps_the_revision() -> None:
+    assert SHIRT.wash(on(10)).revision == SHIRT.revision
+
+
+def test_an_item_without_a_wash_cycle_cannot_be_washed() -> None:
+    with pytest.raises(InvalidItem):
+        item("shoes", Category.SHOES).wash(on(10))
