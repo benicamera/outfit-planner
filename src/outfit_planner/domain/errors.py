@@ -14,6 +14,10 @@ class InvalidWeather(DomainError):
     pass
 
 
+class InvalidSettings(DomainError):
+    pass
+
+
 class NotEnoughOutfits(DomainError):
     """The candidates did not hold three new, distinct, valid outfits."""
 
