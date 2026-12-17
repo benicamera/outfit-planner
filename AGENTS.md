@@ -76,7 +76,7 @@ tests/             fakes.py (in-memory ports), domain/, application/, adapters/
 
 ## Commands
 
-The project has no `pyproject.toml` yet. Once it does (uv project), these are the commands; update this section if they change:
+The project is a uv project. Update this section if the commands change.
 
 - Install dependencies: `uv sync`
 - Run all tests: `uv run pytest`
