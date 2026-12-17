@@ -8,7 +8,11 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from outfit_planner.adapters.outbound.weather.open_meteo import OpenMeteoWeather, parse_forecast
+from outfit_planner.adapters.outbound.weather.open_meteo import (
+    MAX_BODY_BYTES,
+    OpenMeteoWeather,
+    parse_forecast,
+)
 from outfit_planner.application.ports import SourceUnavailable
 from outfit_planner.domain.context import DailyWeather
 from tests.builders import DAY
@@ -164,3 +168,20 @@ def test_a_fractional_probability_becomes_a_whole_percentage() -> None:
     assert parse_forecast(response(precipitation_probability_max=[34.6]), DAY) == DailyWeather(
         -1.2, 3.4, 35, 14.8, "overcast"
     )
+
+
+def test_a_body_over_the_limit_is_refused(server: FakeOpenMeteo) -> None:
+    body = json.dumps(response()).encode()
+    server.body = body + b" " * (MAX_BODY_BYTES + 1 - len(body))
+
+    with pytest.raises(SourceUnavailable):
+        OpenMeteoWeather(*BERLIN, base_url=server.base_url).forecast(DAY)
+
+
+def test_a_body_at_the_limit_is_read(server: FakeOpenMeteo) -> None:
+    body = json.dumps(response()).encode()
+    server.body = body + b" " * (MAX_BODY_BYTES - len(body))
+
+    forecast = OpenMeteoWeather(*BERLIN, base_url=server.base_url).forecast(DAY)
+
+    assert forecast.max_temp_c == 3.4
