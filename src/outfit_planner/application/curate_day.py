@@ -14,8 +14,6 @@ from outfit_planner.application.ports import (
 from outfit_planner.domain.context import Appointment, CurationContext, DailyWeather
 from outfit_planner.domain.suggestion import DailySuggestion
 
-HISTORY_DAYS = 28
-
 
 def load_context(
     wardrobe: WardrobeRepository,
@@ -29,7 +27,7 @@ def load_context(
         wardrobe=tuple(wardrobe.active_items()),
         weather=weather,
         appointments=appointments,
-        history=tuple(suggestions.recent_before(day, HISTORY_DAYS)),
+        history=tuple(suggestions.history_before(day)),
     )
 
 

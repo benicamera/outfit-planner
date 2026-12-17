@@ -40,8 +40,8 @@ class WardrobeRepository(Protocol):
 class SuggestionRepository(Protocol):
     def get(self, day: date) -> DailySuggestion | None: ...
 
-    def recent_before(self, day: date, days: int) -> list[DailySuggestion]:
-        """The saved days in the `days` days before `day`, oldest first."""
+    def history_before(self, day: date) -> list[DailySuggestion]:
+        """Every saved day before `day`, oldest first."""
         ...
 
     def save(self, suggestion: DailySuggestion) -> None:

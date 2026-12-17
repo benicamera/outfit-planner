@@ -1,7 +1,9 @@
+from datetime import date
+
 import pytest
 
 from outfit_planner.domain.errors import InvalidItem
-from outfit_planner.domain.wardrobe import Category, PhotoRef
+from outfit_planner.domain.wardrobe import Category, PhotoRef, WashCycle
 from tests.builders import details, item
 
 
@@ -31,3 +33,42 @@ def test_retiring_keeps_the_item() -> None:
 
     assert retired.retired
     assert retired.id == "tee"
+
+
+@pytest.mark.parametrize(("wears", "days"), [(0, 2), (1, -1)])
+def test_a_wash_cycle_needs_a_wear_and_no_negative_days(wears: int, days: int) -> None:
+    with pytest.raises(InvalidItem):
+        WashCycle(wears, days)
+
+
+def on(day: int) -> date:
+    return date(2026, 12, day)
+
+
+SHIRT = item("shirt", Category.TOP, wash=WashCycle(wears=2, days=3))
+
+
+@pytest.mark.parametrize(
+    ("worn_on", "day", "in_laundry"),
+    [
+        ([], on(10), False),
+        ([on(1)], on(2), False),
+        ([on(1), on(2)], on(3), True),
+        ([on(1), on(2)], on(5), True),
+        ([on(1), on(2)], on(6), False),
+        ([on(1), on(2), on(3)], on(5), True),
+        ([on(1), on(2), on(3), on(4)], on(7), True),
+        ([on(1), on(2), on(3), on(4)], on(8), False),
+        ([on(1), on(2)], on(2), False),
+    ],
+)
+def test_every_second_wear_sends_the_shirt_to_the_wash_for_three_days(
+    worn_on: list[date], day: date, in_laundry: bool
+) -> None:
+    assert SHIRT.in_laundry(worn_on, day) == in_laundry
+
+
+def test_an_item_without_a_wash_cycle_is_never_in_the_wash() -> None:
+    shoes = item("shoes", Category.SHOES)
+
+    assert not shoes.in_laundry([on(day) for day in range(1, 20)], on(20))

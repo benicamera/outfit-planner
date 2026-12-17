@@ -7,7 +7,9 @@ from outfit_planner.application.reroll_day import RerollDay
 from outfit_planner.domain.curation import RuleBasedCurator
 from outfit_planner.domain.errors import AlreadyWorn, DayNotFound
 from outfit_planner.domain.outfit import Outfit
-from tests.builders import DAY, appointment, ids, wardrobe, weather
+from outfit_planner.domain.suggestion import DailySuggestion
+from outfit_planner.domain.wardrobe import Category, ItemId, WashCycle
+from tests.builders import DAY, appointment, context, details, ids, wardrobe, weather
 from tests.fakes import (
     InMemorySuggestions,
     InMemoryWardrobe,
@@ -97,6 +99,22 @@ def test_reroll_is_refused_once_something_is_worn() -> None:
 def test_reroll_needs_a_curated_day() -> None:
     with pytest.raises(DayNotFound):
         World().reroll()(DAY)
+
+
+def test_wash_cycles_count_wears_older_than_four_weeks() -> None:
+    world = World()
+    jeans = world.wardrobe.get_many([ItemId("jeans")])[0]
+    world.wardrobe.save(jeans.revise(details("jeans", Category.BOTTOM, wash=WashCycle(2, 1))))
+    for days_ago in (40, 1):
+        world.suggestions.save(
+            DailySuggestion.start(context(day=DAY - timedelta(days=days_ago)), [C, D, E]).wear(
+                Outfit(A)
+            )
+        )
+
+    day = world.curate()(DAY)
+
+    assert list(day.current_round) == [Outfit(C), Outfit(D), Outfit(E)]
 
 
 def test_tomorrow_never_repeats_what_was_worn_today() -> None:

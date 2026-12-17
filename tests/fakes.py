@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
 
 from outfit_planner.application.ports import Image, ImageGenerationFailed, SourceUnavailable
 from outfit_planner.domain.context import Appointment, CurationContext, DailyWeather
@@ -39,9 +39,8 @@ class InMemorySuggestions:
     def get(self, day: date) -> DailySuggestion | None:
         return self.days.get(day)
 
-    def recent_before(self, day: date, days: int) -> list[DailySuggestion]:
-        start = day - timedelta(days=days)
-        return [self.days[d] for d in sorted(self.days) if start <= d < day]
+    def history_before(self, day: date) -> list[DailySuggestion]:
+        return [self.days[d] for d in sorted(self.days) if d < day]
 
     def save(self, suggestion: DailySuggestion) -> None:
         self.days[suggestion.day] = suggestion

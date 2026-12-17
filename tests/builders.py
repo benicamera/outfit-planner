@@ -12,6 +12,7 @@ from outfit_planner.domain.wardrobe import (
     ItemDetails,
     ItemId,
     PhotoRef,
+    WashCycle,
 )
 
 DAY = date(2026, 12, 17)
@@ -24,8 +25,9 @@ def details(
     warmth: int = 3,
     codes: Iterable[DressCode] = EVERY_CODE,
     waterproof: bool = False,
+    wash: WashCycle | None = None,
 ) -> ItemDetails:
-    return ItemDetails(name, category, warmth, frozenset(codes), waterproof=waterproof)
+    return ItemDetails(name, category, warmth, frozenset(codes), waterproof=waterproof, wash=wash)
 
 
 def item(
@@ -35,10 +37,11 @@ def item(
     codes: Iterable[DressCode] = EVERY_CODE,
     waterproof: bool = False,
     retired: bool = False,
+    wash: WashCycle | None = None,
 ) -> ClothingItem:
     return ClothingItem(
         ItemId(item_id),
-        details(item_id, category, warmth, codes, waterproof),
+        details(item_id, category, warmth, codes, waterproof, wash),
         PhotoRef(f"photo-{item_id}"),
         retired=retired,
     )
