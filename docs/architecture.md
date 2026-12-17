@@ -165,7 +165,7 @@ Ports are `typing.Protocol`s in `application/ports.py`:
 | Port | Responsibility |
 | --- | --- |
 | WardrobeRepository | list active items, load items by id (retired included), save an item |
-| SuggestionRepository | load a day, load recent days before a date, save a day (one record per day) |
+| SuggestionRepository | load a day, load every day before a date, save a day (one record per day) |
 | WeatherProvider | the forecast for a day; fails with "source unavailable" |
 | AppointmentSource | the appointments on a day; fails with "source unavailable" |
 | OutfitCurator | given a curation context, yield candidate outfits best first |
