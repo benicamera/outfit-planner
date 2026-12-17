@@ -99,9 +99,11 @@ def _read[T](path: Path, decode: Callable[[object], T]) -> T | None:
         data = path.read_bytes()
     except FileNotFoundError:
         return None
+    except OSError as error:
+        raise CorruptStore(f"cannot read {path}: {error.strerror}") from error
     try:
         return decode(json.loads(data))
-    except (ValueError, KeyError, TypeError, DomainError) as error:
+    except (ValueError, KeyError, TypeError, RecursionError, DomainError) as error:
         raise CorruptStore(f"cannot read {path}: {error!r}") from error
 
 

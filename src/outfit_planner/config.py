@@ -11,6 +11,7 @@ keywords. The `location` section places the user for the weather and the date of
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import cast
@@ -53,7 +54,9 @@ class Settings:
 def load_settings(path: Path) -> Settings:
     try:
         raw: object = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as error:
+    except OSError as error:
+        raise InvalidSettings(f"cannot read {path}: {error.strerror}") from error
+    except (ValueError, RecursionError) as error:
         raise InvalidSettings(f"{path} is not valid JSON: {error}") from error
     return parse_settings(raw)
 
@@ -130,6 +133,12 @@ def _object(value: object, where: str) -> dict[str, object]:
 def _number(name: str, value: object) -> int | float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise InvalidSettings(f"{name} must be a number")
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite:
+        raise InvalidSettings(f"{name} must be a finite number")
     return value
 
 
