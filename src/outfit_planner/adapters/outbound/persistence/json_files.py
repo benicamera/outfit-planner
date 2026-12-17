@@ -1,0 +1,270 @@
+"""The wardrobe and the days as JSON files.
+
+The wardrobe is one file, an object keyed by item id. Each day is its own file, named by
+its date. Categories are stored by value and dress codes by lower-case name, dates and
+times in ISO 8601. Every write replaces a whole file at once.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Collection
+from datetime import date, datetime
+from pathlib import Path
+from typing import cast
+
+from outfit_planner.adapters.outbound.storage.files import write_atomically
+from outfit_planner.domain.context import Appointment, DailyWeather
+from outfit_planner.domain.errors import DomainError, ItemNotFound
+from outfit_planner.domain.outfit import Outfit
+from outfit_planner.domain.suggestion import DailySuggestion, Round
+from outfit_planner.domain.wardrobe import (
+    Category,
+    ClothingItem,
+    DressCode,
+    ItemDetails,
+    ItemId,
+    PhotoRef,
+    WashCycle,
+)
+
+
+class CorruptStore(Exception):
+    """A stored file does not decode."""
+
+
+class JsonWardrobe:
+    """Satisfies `WardrobeRepository`. A missing file is an empty wardrobe."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def active_items(self) -> list[ClothingItem]:
+        return [item for item in self._load().values() if not item.retired]
+
+    def get_many(self, ids: Collection[ItemId]) -> list[ClothingItem]:
+        items = self._load()
+        missing = [item_id for item_id in ids if item_id not in items]
+        if missing:
+            raise ItemNotFound(", ".join(missing))
+        return [items[item_id] for item_id in ids]
+
+    def save(self, item: ClothingItem) -> None:
+        items = self._load() | {item.id: item}
+        _write(self.path, {item_id: _encode_item(each) for item_id, each in items.items()})
+
+    def _load(self) -> dict[ItemId, ClothingItem]:
+        return _read(self.path, _decode_wardrobe) or {}
+
+
+class JsonSuggestions:
+    """Satisfies `SuggestionRepository` with one file per day, `<directory>/YYYY-MM-DD.json`."""
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+
+    def get(self, day: date) -> DailySuggestion | None:
+        return _read_day(self.directory / f"{day.isoformat()}.json")
+
+    def history_before(self, day: date) -> list[DailySuggestion]:
+        stored = (_read_day(path) for path in self.directory.glob("*.json"))
+        past = [each for each in stored if each is not None and each.day < day]
+        return sorted(past, key=lambda each: each.day)
+
+    def save(self, suggestion: DailySuggestion) -> None:
+        _write(self.directory / f"{suggestion.day.isoformat()}.json", _encode_day(suggestion))
+
+
+def _read_day(path: Path) -> DailySuggestion | None:
+    return _read(path, lambda raw: _decode_day(date.fromisoformat(path.stem), raw))
+
+
+def _read[T](path: Path, decode: Callable[[object], T]) -> T | None:
+    """The decoded file, or None when there is no file."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    try:
+        return decode(json.loads(data))
+    except (ValueError, KeyError, TypeError, DomainError) as error:
+        raise CorruptStore(f"cannot read {path}: {error!r}") from error
+
+
+def _write(path: Path, value: object) -> None:
+    write_atomically(path, (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode())
+
+
+def _encode_item(item: ClothingItem) -> dict[str, object]:
+    details = item.details
+    wash = details.wash
+    return {
+        "name": details.name,
+        "category": details.category.value,
+        "warmth": details.warmth,
+        "dress_codes": [code.name.lower() for code in sorted(details.dress_codes)],
+        "colors": list(details.colors),
+        "description": details.description,
+        "waterproof": details.waterproof,
+        "wash": None if wash is None else {"wears": wash.wears, "days": wash.days},
+        "photo": item.photo,
+        "revision": item.revision,
+        "retired": item.retired,
+        "washed_on": None if item.washed_on is None else item.washed_on.isoformat(),
+    }
+
+
+def _decode_wardrobe(raw: object) -> dict[ItemId, ClothingItem]:
+    return {ItemId(key): _decode_item(ItemId(key), value) for key, value in _object(raw).items()}
+
+
+def _decode_item(item_id: ItemId, raw: object) -> ClothingItem:
+    fields = _object(raw)
+    return ClothingItem(
+        id=item_id,
+        details=ItemDetails(
+            name=_str(fields["name"]),
+            category=Category(_str(fields["category"])),
+            warmth=_int(fields["warmth"]),
+            dress_codes=frozenset(_dress_code(code) for code in _list(fields["dress_codes"])),
+            colors=tuple(_str(color) for color in _list(fields["colors"])),
+            description=_str(fields["description"]),
+            waterproof=_bool(fields["waterproof"]),
+            wash=_optional(fields["wash"], _decode_wash),
+        ),
+        photo=PhotoRef(_str(fields["photo"])),
+        revision=_int(fields["revision"]),
+        retired=_bool(fields["retired"]),
+        washed_on=_optional(fields["washed_on"], _date),
+    )
+
+
+def _decode_wash(raw: object) -> WashCycle:
+    fields = _object(raw)
+    return WashCycle(wears=_int(fields["wears"]), days=_int(fields["days"]))
+
+
+def _encode_day(day: DailySuggestion) -> dict[str, object]:
+    weather, appointments = day.weather, day.appointments
+    return {
+        "rounds": [[list(outfit.item_ids) for outfit in round_] for round_ in day.rounds],
+        "weather": None if weather is None else _encode_weather(weather),
+        "appointments": None
+        if appointments is None
+        else [_encode_appointment(each) for each in appointments],
+        "worn": None if day.worn is None else list(day.worn.item_ids),
+    }
+
+
+def _decode_day(day: date, raw: object) -> DailySuggestion:
+    fields = _object(raw)
+    return DailySuggestion(
+        day=day,
+        rounds=tuple(_decode_round(each) for each in _list(fields["rounds"])),
+        weather=_optional(fields["weather"], _decode_weather),
+        appointments=_optional(
+            fields["appointments"],
+            lambda value: tuple(_decode_appointment(each) for each in _list(value)),
+        ),
+        worn=_optional(fields["worn"], _decode_outfit),
+    )
+
+
+def _decode_round(raw: object) -> Round:
+    first, second, third = (_decode_outfit(each) for each in _list(raw))
+    return (first, second, third)
+
+
+def _decode_outfit(raw: object) -> Outfit:
+    return Outfit(tuple(sorted(ItemId(_str(each)) for each in _list(raw))))
+
+
+def _encode_weather(weather: DailyWeather) -> dict[str, object]:
+    return {
+        "min_temp_c": weather.min_temp_c,
+        "max_temp_c": weather.max_temp_c,
+        "precipitation_probability": weather.precipitation_probability,
+        "wind_speed_kmh": weather.wind_speed_kmh,
+        "summary": weather.summary,
+    }
+
+
+def _decode_weather(raw: object) -> DailyWeather:
+    fields = _object(raw)
+    return DailyWeather(
+        min_temp_c=_float(fields["min_temp_c"]),
+        max_temp_c=_float(fields["max_temp_c"]),
+        precipitation_probability=_int(fields["precipitation_probability"]),
+        wind_speed_kmh=_float(fields["wind_speed_kmh"]),
+        summary=_str(fields["summary"]),
+    )
+
+
+def _encode_appointment(appointment: Appointment) -> dict[str, object]:
+    code = appointment.dress_code
+    return {
+        "title": appointment.title,
+        "start": appointment.start.isoformat(),
+        "end": appointment.end.isoformat(),
+        "location": appointment.location,
+        "dress_code": None if code is None else code.name.lower(),
+    }
+
+
+def _decode_appointment(raw: object) -> Appointment:
+    fields = _object(raw)
+    return Appointment(
+        title=_str(fields["title"]),
+        start=datetime.fromisoformat(_str(fields["start"])),
+        end=datetime.fromisoformat(_str(fields["end"])),
+        location=_optional(fields["location"], _str),
+        dress_code=_optional(fields["dress_code"], _dress_code),
+    )
+
+
+def _optional[T](raw: object, decode: Callable[[object], T]) -> T | None:
+    return None if raw is None else decode(raw)
+
+
+def _object(raw: object) -> dict[str, object]:
+    if not isinstance(raw, dict):
+        raise ValueError(f"expected an object, got {raw!r}")
+    return cast(dict[str, object], raw)
+
+
+def _list(raw: object) -> list[object]:
+    if not isinstance(raw, list):
+        raise ValueError(f"expected a list, got {raw!r}")
+    return cast(list[object], raw)
+
+
+def _str(raw: object) -> str:
+    if not isinstance(raw, str):
+        raise ValueError(f"expected a string, got {raw!r}")
+    return raw
+
+
+def _bool(raw: object) -> bool:
+    if not isinstance(raw, bool):
+        raise ValueError(f"expected true or false, got {raw!r}")
+    return raw
+
+
+def _int(raw: object) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(f"expected a whole number, got {raw!r}")
+    return raw
+
+
+def _float(raw: object) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, int | float):
+        raise ValueError(f"expected a number, got {raw!r}")
+    return float(raw)
+
+
+def _date(raw: object) -> date:
+    return date.fromisoformat(_str(raw))
+
+
+def _dress_code(raw: object) -> DressCode:
+    return DressCode[_str(raw).upper()]
