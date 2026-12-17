@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import date
 
 from outfit_planner.application.ports import Image, ItemPhotoStore, WardrobeRepository
 from outfit_planner.domain.wardrobe import ClothingItem, ItemDetails, ItemId
@@ -42,3 +43,16 @@ class RetireItem:
         retired = item.retire()
         self.wardrobe.save(retired)
         return retired
+
+
+@dataclass(frozen=True)
+class WashItem:
+    """Washes an item by hand: it is in the wash from `day` for its cycle's days."""
+
+    wardrobe: WardrobeRepository
+
+    def __call__(self, item_id: ItemId, day: date) -> ClothingItem:
+        [item] = self.wardrobe.get_many([item_id])
+        washed = item.wash(day)
+        self.wardrobe.save(washed)
+        return washed

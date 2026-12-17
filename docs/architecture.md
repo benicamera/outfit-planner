@@ -186,6 +186,7 @@ Use cases, one class each, with their dependencies passed in at construction:
 | ChooseOutfit | date, index → the day | Loads, chooses, saves. |
 | RecordWornOutfit | date, item ids → the day | Loads the items, builds the outfit (retired items allowed: it records the past), wears it, saves. No image is rendered for it. |
 | AddItem / ReviseItem / RetireItem | item fields (and photo) → item | Adding needs a photo; revising may replace it. The photo is stored first, then the item with its reference, so a failure leaves at most an unused photo. |
+| WashItem | item id, date → item | Washes the item by hand on that day. It is in the wash from that day for its cycle's days. An item without a wash cycle cannot be washed. |
 | GetOutfitImage | outfit key → image or nothing | For the UI to show an image or a placeholder. |
 
 The view the UI needs for a day (current outfits with their items and keys, the chosen or other worn outfit, weather, appointments) is assembled from the day plus the wardrobe. If that becomes repetitive, add a read-only GetDayView use case rather than putting the joining in the routes.
@@ -195,7 +196,7 @@ The view the UI needs for a day (current outfits with their items and keys, the 
 ```
 src/outfit_planner/
   domain/            wardrobe.py outfit.py context.py suggestion.py curation.py errors.py
-  application/       ports.py curate_day.py reroll_day.py render_day_images.py wear.py wardrobe.py
+  application/       ports.py curate_day.py reroll_day.py render_day_images.py wear.py wardrobe.py (with WashItem)
   adapters/
     inbound/
       web/           routes: today, re-roll, choose, record worn outfit, wardrobe CRUD with photo upload, image and photo by key
