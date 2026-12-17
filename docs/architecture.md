@@ -148,10 +148,10 @@ Its operations:
 - **wear**: sets worn to an outfit that was not suggested. May be changed during the day.
 - Derived: the current round, the index of the chosen suggestion (if worn is one of them), and the rejected outfits (everything offered except worn). Rounds are never deleted, so rejected outfits stay as a taste signal.
 
-**RuleBasedCurator**: enumerates valid combinations from the wardrobe and yields them best first, by a score made of:
-- weather fit: warmth against temperature, waterproof items and outerwear against rain;
+**RuleBasedCurator**: enumerates valid combinations from the wardrobe and yields them best first. It leaves accessories out, because they are optional and no rule scores them. The score has four parts:
+- weather fit: the distance between the outfit's warmth and a target warmth, plus a penalty for no waterproof item when rain is 50 % likely or more. The outfit's warmth is the mean warmth of the base layer plus the outerwear's warmth. The target rises one step per 3.5 °C below 24 °C;
 - occasion fit: every item suits the strictest dress code of the day (appointments without one are classified by keyword);
-- taste: similarity to recently worn outfits, a penalty for recently rejected ones;
+- taste: for each item, the share of past days the user wore it minus the share of rejected outfits that held it, plus a penalty for an outfit the user rejected before;
 - variety: a penalty for items worn in the last few days, and the outfit worn yesterday is never suggested.
 
 ## 5. Application (`outfit_planner.application`)
