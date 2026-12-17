@@ -19,7 +19,7 @@ class NotEnoughOutfits(DomainError):
 
 
 class AlreadyWorn(DomainError):
-    """The day is settled: something was worn, so it cannot be re-rolled."""
+    """Something was worn that day, so the day cannot be re-rolled."""
 
 
 class InvalidChoice(DomainError):

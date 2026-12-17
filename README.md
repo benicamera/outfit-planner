@@ -2,7 +2,7 @@
 
 A web app that suggests what to wear. Every day it curates three outfits for you from your own clothing collection, and shows each one as an AI-generated image.
 
-> **Status:** early development. The curation logic is in place and tested; there is no web UI yet.
+> **Status:** early development. The curation logic works and has tests. There is no web UI yet.
 
 ## How it works
 

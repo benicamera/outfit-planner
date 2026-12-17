@@ -25,7 +25,7 @@ Stack decisions so far:
 | Web framework / UI | **not decided yet**, deliberately deferred |
 | Database | **not decided yet**, deliberately deferred |
 
-The domain and application layers are implemented and tested with the in-memory fakes in `tests/fakes.py`; no adapters exist yet. Do not assume the web framework or the database: ask, or record the decision here once it is made.
+The domain and application layers are implemented and tested with the in-memory fakes in `tests/fakes.py`. No adapters exist yet. Do not assume the web framework or the database: ask, or record the decision here once it is made.
 
 ## Architecture: hexagonal (ports and adapters)
 
@@ -76,7 +76,7 @@ tests/             fakes.py (in-memory ports), domain/, application/, adapters/
 
 ## Commands
 
-The project is a uv project; update this section if the commands change:
+The project is a uv project. Update this section if the commands change.
 
 - Install dependencies: `uv sync`
 - Run all tests: `uv run pytest`

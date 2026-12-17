@@ -1,7 +1,7 @@
-"""Rule-based curation: enumerate every wearable combination and rank it.
+"""Rule-based curation enumerates every wearable combination and ranks it.
 
-Accessories are left out of the combinations: they are optional, and adding them would
-multiply the search by the number of accessories without changing any rule below.
+The combinations leave accessories out. Accessories are optional, and no rule below
+scores them, so adding them would only multiply the search by their number.
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ def required_dress_code(appointments: Sequence[Appointment] | None) -> DressCode
 
 
 def outfit_warmth(items: Sequence[ClothingItem]) -> float:
-    """Mean warmth of the base layer plus the outerwear's warmth: 1 to 10."""
+    """Mean warmth of the base layer plus the outerwear's warmth, from 1 to 10."""
     base = [i.details.warmth for i in items if i.category in _BASE_CATEGORIES]
     outer = sum(i.details.warmth for i in items if i.category is Category.OUTERWEAR)
     return sum(base) / len(base) + outer
@@ -145,7 +145,7 @@ SCORE_TERMS = (_weather_fit, _occasion_fit, _taste, _variety)
 
 
 class RuleBasedCurator:
-    """Satisfies the `OutfitCurator` port. Pure: the same context gives the same ranking."""
+    """Satisfies the `OutfitCurator` port. The same context always gives the same ranking."""
 
     def candidates(self, ctx: CurationContext) -> Iterator[tuple[ItemId, ...]]:
         day = _DaySignals.of(ctx)

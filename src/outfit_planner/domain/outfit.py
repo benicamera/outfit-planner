@@ -38,6 +38,6 @@ class Outfit:
 
 
 def outfit_key(items: Iterable[ClothingItem]) -> OutfitKey:
-    """Address of an outfit's image: changes when any item (or its photo) is revised."""
+    """The key of an outfit's image. It changes when any item or its photo is revised."""
     content = "\n".join(sorted(f"{item.id}@{item.revision}" for item in items))
     return OutfitKey(hashlib.sha256(content.encode()).hexdigest())
