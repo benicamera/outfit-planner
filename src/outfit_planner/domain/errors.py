@@ -1,0 +1,34 @@
+class DomainError(Exception):
+    """A rule of the domain was broken."""
+
+
+class InvalidItem(DomainError):
+    pass
+
+
+class InvalidOutfit(DomainError):
+    pass
+
+
+class InvalidWeather(DomainError):
+    pass
+
+
+class NotEnoughOutfits(DomainError):
+    """The candidates did not hold three new, distinct, valid outfits."""
+
+
+class AlreadyWorn(DomainError):
+    """The day is settled: something was worn, so it cannot be re-rolled."""
+
+
+class InvalidChoice(DomainError):
+    pass
+
+
+class ItemNotFound(DomainError):
+    pass
+
+
+class DayNotFound(DomainError):
+    pass
