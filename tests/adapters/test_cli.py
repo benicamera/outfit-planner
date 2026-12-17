@@ -1,0 +1,190 @@
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from outfit_planner.adapters.inbound.cli import main
+
+DAY = "2026-12-17"
+SHORT = 8
+PNG = b"\x89PNG\r\n\x1a\n"
+WARDROBE = [
+    ("tee", "top", "1"),
+    ("sweater", "top", "4"),
+    ("shorts", "bottom", "1"),
+    ("jeans", "bottom", "3"),
+    ("dress", "one-piece", "2"),
+    ("sneakers", "shoes", "2"),
+    ("boots", "shoes", "4", "--waterproof"),
+    ("coat", "outerwear", "4", "--waterproof"),
+]
+"""Two tops, two bottoms, a dress, two shoes, a coat, as in `tests.builders.wardrobe`."""
+
+
+@dataclass(frozen=True)
+class Result:
+    code: int
+    out: str
+    err: str
+
+    @property
+    def outfits(self) -> list[str]:
+        """The numbered outfit lines, without their numbers."""
+        return re.findall(r"^\d\. (.*)$", self.out, re.MULTILINE)
+
+
+Cli = Callable[..., Result]
+
+
+@pytest.fixture
+def cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Cli:
+    def run(*argv: str) -> Result:
+        code = main(["--data-dir", str(tmp_path / "data"), *argv])
+        out, err = capsys.readouterr()
+        return Result(code, out, err)
+
+    return run
+
+
+@pytest.fixture
+def ids(cli: Cli, tmp_path: Path) -> dict[str, str]:
+    """Adds the wardrobe and returns each item's id by name."""
+    added: dict[str, str] = {}
+    for name, category, warmth, *flags in WARDROBE:
+        photo = tmp_path / f"{name}.png"
+        photo.write_bytes(PNG + name.encode())
+        result = cli(
+            "add", name, "--category", category, "--warmth", warmth, "--dress-code", "casual",
+            "--photo", str(photo), *flags,
+        )  # fmt: skip
+        assert (result.code, result.err) == (0, "")
+        added[name] = result.out.strip()
+    return added
+
+
+def test_today_offers_three_outfits_from_the_wardrobe(cli: Cli, ids: dict[str, str]) -> None:
+    result = cli("today", "--date", DAY)
+
+    assert result.code == 0
+    assert result.out.splitlines()[:3] == [DAY, "weather: unavailable", "appointments: unavailable"]
+    assert len(set(result.outfits)) == 3
+    for outfit in result.outfits:
+        assert set(outfit.split(", ")) <= ids.keys()
+
+
+def test_today_again_shows_the_same_day(cli: Cli, ids: dict[str, str]) -> None:
+    first = cli("today", "--date", DAY)
+
+    again = cli("today", "--date", DAY)
+
+    assert again == first
+
+
+def test_choosing_marks_the_chosen_outfit(cli: Cli, ids: dict[str, str]) -> None:
+    offered = cli("today", "--date", DAY).outfits
+
+    result = cli("choose", "2", "--date", DAY)
+
+    assert result.code == 0
+    assert result.outfits == [offered[0], f"{offered[1]} (chosen)", offered[2]]
+
+
+def test_a_reroll_offers_three_new_outfits(cli: Cli, ids: dict[str, str]) -> None:
+    offered = cli("today", "--date", DAY).outfits
+
+    result = cli("reroll", "--date", DAY)
+
+    assert result.code == 0
+    assert len(result.outfits) == 3
+    assert not set(result.outfits) & set(offered)
+
+
+def test_no_reroll_once_an_outfit_is_chosen(cli: Cli, ids: dict[str, str]) -> None:
+    cli("today", "--date", DAY)
+    cli("choose", "1", "--date", DAY)
+
+    result = cli("reroll", "--date", DAY)
+
+    assert result.code == 1
+    assert result.err.startswith("error: ")
+
+
+def test_another_worn_outfit_is_shown_by_its_item_prefixes(cli: Cli, ids: dict[str, str]) -> None:
+    cli("today", "--date", DAY)
+
+    result = cli("wore", ids["boots"][:5], ids["dress"], ids["coat"][:8], "--date", DAY)
+
+    assert result.code == 0
+    assert "worn: dress, coat, boots" in result.out.splitlines()
+
+
+def test_an_item_prefix_that_matches_nothing_is_an_error(cli: Cli, ids: dict[str, str]) -> None:
+    cli("today", "--date", DAY)
+
+    result = cli("wore", "zzzz", ids["dress"], ids["boots"], "--date", DAY)
+
+    assert (result.code, result.out) == (1, "")
+    assert result.err.startswith("error: ")
+
+
+def test_an_item_prefix_that_matches_several_items_is_an_error(
+    cli: Cli, ids: dict[str, str]
+) -> None:
+    result = cli("retire", "")
+
+    assert result.code == 1
+    assert result.err.startswith("error: ")
+    assert len(cli("items").out.splitlines()) == len(WARDROBE)
+
+
+def test_a_retired_item_leaves_the_list(cli: Cli, ids: dict[str, str]) -> None:
+    result = cli("retire", ids["tee"][:SHORT])
+
+    assert (result.code, result.out) == (0, "retired tee\n")
+    listed = cli("items").out.splitlines()
+    assert len(listed) == len(WARDROBE) - 1
+    assert f"{ids['jeans'][:SHORT]}  bottom     jeans  warmth 3  casual" in listed
+    assert not any(" tee " in line for line in listed)
+
+
+def test_only_an_item_with_a_wash_cycle_can_be_washed(
+    cli: Cli, ids: dict[str, str], tmp_path: Path
+) -> None:
+    photo = tmp_path / "shirt.jpg"
+    photo.write_bytes(b"\xff\xd8\xff")
+    shirt = cli(
+        "add", "shirt", "--category", "top", "--warmth", "2", "--dress-code", "business",
+        "--photo", str(photo), "--wash-wears", "2", "--wash-days", "1",
+    ).out.strip()  # fmt: skip
+
+    assert cli("wash", shirt, "--date", DAY).out == f"washed shirt on {DAY}\n"
+    assert cli("wash", ids["coat"], "--date", DAY).code == 1
+
+
+def test_the_weather_without_a_location_is_unavailable(cli: Cli) -> None:
+    result = cli("weather", "--date", DAY)
+
+    assert (result.code, result.out) == (0, "weather unavailable: no location configured\n")
+
+
+def test_a_wrong_date_is_an_error(cli: Cli) -> None:
+    result = cli("today", "--date", "2026-12-32")
+
+    assert (result.code, result.out) == (1, "")
+    assert result.err.startswith("error: ")
+
+
+def test_too_small_a_wardrobe_is_an_error(cli: Cli) -> None:
+    result = cli("today", "--date", DAY)
+
+    assert result.code == 1
+    assert result.err.startswith("error: ")
+
+
+def test_a_wrong_command_line_is_a_usage_error(cli: Cli) -> None:
+    with pytest.raises(SystemExit) as exit_:
+        cli("choose", "4", "--date", DAY)
+
+    assert exit_.value.code == 2
