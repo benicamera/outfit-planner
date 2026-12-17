@@ -93,6 +93,7 @@ def test_renders_an_outfit_from_its_photos(bfl: FakeBfl, clock: FakeTime) -> Non
     assert body["input_image_2"] == base64.b64encode(b"photo of blue-jeans").decode()
     assert body["input_image_3"] == base64.b64encode(b"photo of white-sneakers").decode()
     assert "input_image_4" not in body
+    assert "disable_pup" not in body
     prompt = body["prompt"]
     assert isinstance(prompt, str)
     assert "top: grey sweater, grey, exactly as shown in image 1" in prompt
@@ -101,7 +102,7 @@ def test_renders_an_outfit_from_its_photos(bfl: FakeBfl, clock: FakeTime) -> Non
 
 
 def test_polls_with_the_key_and_downloads_without_it(bfl: FakeBfl, clock: FakeTime) -> None:
-    bfl.statuses = ["Pending", "Pending", "Pending", "Ready"]
+    bfl.statuses = ["Pending", "Reasoning", "Generating", "Ready"]
 
     generator(bfl, clock).generate(outfit())
 
@@ -129,7 +130,15 @@ def test_a_task_that_never_finishes_times_out(bfl: FakeBfl, clock: FakeTime) -> 
 
 
 @pytest.mark.parametrize(
-    "status", ["Error", "Failed", "Request Moderated", "Content Moderated", "Task not found"]
+    "status",
+    [
+        "Error",
+        "Request Moderated",
+        "Content Moderated",
+        "Task not found",
+        "No Card Generated",
+        "Failed",
+    ],
 )
 def test_a_task_that_ends_without_an_image_fails(
     bfl: FakeBfl, clock: FakeTime, status: str
@@ -287,3 +296,9 @@ def test_impossible_settings_are_refused(options: dict[str, object]) -> None:
 def test_a_key_is_required() -> None:
     with pytest.raises(ValueError):
         BflFluxImageGenerator("")
+
+
+def test_prompt_upsampling_can_be_turned_off(bfl: FakeBfl, clock: FakeTime) -> None:
+    generator(bfl, clock, prompt_upsampling=False).generate(outfit())
+
+    assert bfl.submitted[0]["disable_pup"] is True

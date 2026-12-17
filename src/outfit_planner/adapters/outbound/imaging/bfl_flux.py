@@ -31,11 +31,22 @@ MAX_JSON_BYTES = 1024 * 1024
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
 """A 4 MP PNG is at most about 16 MB, so anything bigger is not the image."""
 
-PENDING = "Pending"
 READY = "Ready"
-FAILED = frozenset({"Error", "Failed", "Request Moderated", "Content Moderated", "Task not found"})
-"""Statuses that end a task without an image. Any other status is polled again until the
-deadline, so a new intermediate status does not fail a render that is still running."""
+RUNNING = frozenset({"Pending", "Reasoning", "Generating"})
+"""Statuses of a task still at work, per the API's `StatusResponse` schema."""
+FAILED = frozenset(
+    {
+        "Error",
+        "Request Moderated",
+        "Content Moderated",
+        "Task not found",
+        "No Card Generated",
+        "Failed",
+    }
+)
+"""Statuses that end a task without an image: the API's `StatusResponse` schema, plus
+`Failed`, which BFL's own polling examples check for. Any status in neither set is polled
+again until the deadline, so a new intermediate status does not fail a running render."""
 
 MEDIA_TYPES = {"jpeg": "image/jpeg", "png": "image/png"}
 
@@ -69,6 +80,7 @@ class BflFluxImageGenerator:
         width: int = 768,
         height: int = 1024,
         output_format: str = "jpeg",
+        prompt_upsampling: bool = True,
         timeout_s: float = 120,
         request_timeout_s: float = 30,
         first_poll_s: float = 0.5,
@@ -89,6 +101,7 @@ class BflFluxImageGenerator:
         self.width = width
         self.height = height
         self.output_format = output_format
+        self.prompt_upsampling = prompt_upsampling
         self.timeout_s = timeout_s
         self.request_timeout_s = request_timeout_s
         self.first_poll_s = first_poll_s
@@ -117,6 +130,8 @@ class BflFluxImageGenerator:
             "height": self.height,
             "output_format": self.output_format,
         }
+        if not self.prompt_upsampling:
+            body["disable_pup"] = True
         for reference in references:
             if reference.image_number is not None:
                 field = _input_field(reference.image_number)
