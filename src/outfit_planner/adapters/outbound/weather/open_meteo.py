@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -116,6 +118,27 @@ def parse_forecast(raw: object, day: date) -> DailyWeather:
 
 
 def _get_json(url: str, timeout_s: float) -> object:
+    """Fetches in a daemon thread, so a server that keeps sending slowly cannot hold the
+    caller past `timeout_s`: the socket timeout only bounds each read."""
+    outcome: list[object] = []
+
+    def fetch() -> None:
+        try:
+            outcome.append(_fetch_json(url, timeout_s))
+        except SourceUnavailable as error:
+            outcome.append(error)
+
+    worker = threading.Thread(target=fetch, daemon=True)
+    worker.start()
+    worker.join(timeout_s)
+    if not outcome:
+        raise SourceUnavailable(f"Open-Meteo did not answer within {timeout_s:g} s")
+    if isinstance(outcome[0], SourceUnavailable):
+        raise outcome[0]
+    return outcome[0]
+
+
+def _fetch_json(url: str, timeout_s: float) -> object:
     try:
         with urllib.request.urlopen(url, timeout=timeout_s) as response:
             body = _read_limited(response)
@@ -163,6 +186,6 @@ def _first(daily: dict[str, object], name: str) -> object:
 
 
 def _number(name: str, value: object) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float):
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
         raise SourceUnavailable(f"Open-Meteo sent {value!r} for {name}, not a number")
     return float(value)
