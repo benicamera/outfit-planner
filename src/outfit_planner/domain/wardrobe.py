@@ -78,6 +78,7 @@ class ClothingItem:
     photo: PhotoRef
     revision: int = 1
     retired: bool = False
+    washed_on: date | None = None
 
     @property
     def category(self) -> Category:
@@ -94,18 +95,30 @@ class ClothingItem:
     def retire(self) -> ClothingItem:
         return dataclasses.replace(self, retired=True)
 
+    def wash(self, day: date) -> ClothingItem:
+        """Washes the item by hand on `day`. The revision stays, so its images stay valid."""
+        if self.details.wash is None:
+            raise InvalidItem(f"{self.details.name} has no wash cycle")
+        return dataclasses.replace(self, washed_on=day)
+
     def in_laundry(self, worn_on: Iterable[date], day: date) -> bool:
         """Whether the item is in the wash on `day`, given the days it was worn.
 
         Every `wash.wears`-th wear sends it to the wash for the `wash.days` days after that
-        wear. A wear while it is in the wash counts toward the next cycle.
+        wear. A wear while it is in the wash counts toward the next cycle. A hand wash on a
+        day puts it in the wash for `wash.days` days from that day, and the count of wears
+        starts again after it.
         """
         cycle = self.details.wash
         if cycle is None:
             return False
+        washed_on = self.washed_on if self.washed_on and self.washed_on <= day else None
         wears = 0
         back_after: date | None = None
-        for worn in sorted(d for d in worn_on if d < day):
+        if washed_on is not None:
+            back_after = washed_on + timedelta(days=cycle.days - 1)
+        counted = (d for d in worn_on if d < day and (washed_on is None or d > washed_on))
+        for worn in sorted(counted):
             wears += 1
             if wears == cycle.wears:
                 wears = 0

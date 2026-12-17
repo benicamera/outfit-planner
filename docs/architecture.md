@@ -122,6 +122,7 @@ All domain objects are immutable values; changes return a new object.
 | photo | required reference to the item's photo (the hash of its bytes; the photo store holds the bytes) |
 | retired | retired items are never deleted, because past days refer to them |
 | wash | optional wash cycle. After this many wears the item goes to the wash and is unavailable for this many days. Items without one, such as shoes and coats, never go to the wash |
+| washed on | the day the user last washed the item by hand. It is in the wash from that day for its cycle's days, and its count of wears starts again after it. Washing keeps the revision, so the item's images stay valid |
 
 **Outfit**: the sorted set of item ids, equal by content. It can only be built from items that form a wearable outfit: one top and one bottom, or one one-piece; exactly one pair of shoes; at most one outerwear; any number of accessories; no retired items when suggesting.
 
@@ -185,6 +186,7 @@ Use cases, one class each, with their dependencies passed in at construction:
 | ChooseOutfit | date, index → the day | Loads, chooses, saves. |
 | RecordWornOutfit | date, item ids → the day | Loads the items, builds the outfit (retired items allowed: it records the past), wears it, saves. No image is rendered for it. |
 | AddItem / ReviseItem / RetireItem | item fields (and photo) → item | Adding needs a photo; revising may replace it. The photo is stored first, then the item with its reference, so a failure leaves at most an unused photo. |
+| WashItem | item id, date → item | Washes the item by hand on that day. It is in the wash from that day for its cycle's days. An item without a wash cycle cannot be washed. |
 | GetOutfitImage | outfit key → image or nothing | For the UI to show an image or a placeholder. |
 
 The view the UI needs for a day (current outfits with their items and keys, the chosen or other worn outfit, weather, appointments) is assembled from the day plus the wardrobe. If that becomes repetitive, add a read-only GetDayView use case rather than putting the joining in the routes.
@@ -194,7 +196,7 @@ The view the UI needs for a day (current outfits with their items and keys, the 
 ```
 src/outfit_planner/
   domain/            wardrobe.py outfit.py context.py suggestion.py curation.py errors.py
-  application/       ports.py curate_day.py reroll_day.py render_day_images.py wear.py wardrobe.py
+  application/       ports.py curate_day.py reroll_day.py render_day_images.py wear.py wardrobe.py (with WashItem)
   adapters/
     inbound/
       web/           routes: today, re-roll, choose, record worn outfit, wardrobe CRUD with photo upload, image and photo by key
@@ -245,7 +247,7 @@ Flows:
 - **The curator suggests no accessories** (decided 2026-12-17). `RuleBasedCurator` builds its combinations without accessories, because no rule scores them and each accessory would multiply the number of combinations. The user can still record an outfit with accessories as what they wore.
 - **Curator settings in a file** (decided 2026-12-17). The curator's thresholds, weights and dress-code keywords are `CurationSettings`, injected at the composition root and read from a JSON settings file. JSON, because the standard library can both read and write it. Keyword lists in the file replace the default table whole, so a saved file loads back unchanged.
 - **Outfits may be worn on several days** (decided 2026-12-17). The curator no longer drops yesterday's outfit. The variety penalty ranks repeated items lower, and its weight is a setting.
-- **Wash cycles per item** (decided 2026-12-17). Each item can set how many wears it takes before washing and how many days the wash takes. Every n-th wear sends the item to the wash for the days after that wear, and the curator does not suggest it until it is back. The state is derived from the worn history, not stored, so changing the day's choice never leaves a wrong counter. Recording an outfit that was worn still accepts items in the wash.
+- **Wash cycles per item** (decided 2026-12-17). Each item can set how many wears it takes before washing and how many days the wash takes. Every n-th wear sends the item to the wash for the days after that wear, and the curator does not suggest it until it is back. The state is derived from the worn history, not stored, so changing the day's choice never leaves a wrong counter. Recording an outfit that was worn still accepts items in the wash. The user can also wash an item by hand. That is the one wash fact the history cannot hold, so the item stores the day of its last hand wash.
 
 ### Stack (decided 2026-12-17)
 
