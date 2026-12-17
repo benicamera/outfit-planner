@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from outfit_planner.adapters.inbound.cli import main
+from outfit_planner.adapters.inbound.cli.main import main
 
 DAY = "2026-12-17"
 SHORT = 8
