@@ -240,10 +240,13 @@ Flows:
 | An image matches the items it shows | `OutfitKey` includes item revisions |
 | History stays readable after an item is removed | items are retired, never deleted |
 
-## 7. Open questions (defaults in use until decided)
+## 7. Decisions
 
-1. **Single user or several?** Designed for one user. Several would add a `UserId` to every port and to `DailySuggestion`. Adding it later means a data migration, so decide before persistence is written.
-2. **Curation approach.** Default: `RuleBasedCurator`. An LLM curator goes in `adapters/outbound/curation/` without changing the use cases.
-3. **Re-roll.** No way to ask for three new outfits yet. If wanted: a `RecurateDay` use case that replaces an unchosen day, and possibly keeps the rejected outfits as a negative taste signal.
-4. **Wearing something not suggested.** Not recorded. If wanted, `DailySuggestion` gets an optional `worn: Outfit` that overrides `chosen` for taste.
-5. **Item photos as image-model input.** `ClothingItem` has no photo yet. Models that take reference images (e.g. FLUX Kontext) would need a photo ref on the item and an `ItemPhotoStore` port.
+- **Single user** (decided 2026-12-17). There is no `UserId` in the domain, the ports or the stored data. The user's location and time zone are app configuration. Supporting several users later would mean adding a `UserId` to every port and to `DailySuggestion`, plus a data migration.
+
+## 8. Open questions (defaults in use until decided)
+
+1. **Curation approach.** Default: `RuleBasedCurator`. An LLM curator goes in `adapters/outbound/curation/` without changing the use cases.
+2. **Re-roll.** No way to ask for three new outfits yet. If wanted: a `RecurateDay` use case that replaces an unchosen day, and possibly keeps the rejected outfits as a negative taste signal.
+3. **Wearing something not suggested.** Not recorded. If wanted, `DailySuggestion` gets an optional `worn: Outfit` that overrides `chosen` for taste.
+4. **Item photos as image-model input.** `ClothingItem` has no photo yet. Models that take reference images (e.g. FLUX Kontext) would need a photo ref on the item and an `ItemPhotoStore` port.

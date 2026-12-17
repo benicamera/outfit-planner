@@ -12,6 +12,8 @@ Instructions for AI coding agents working in this repository. `CLAUDE.md` import
 
 Each curated outfit is **visualized with an image-generation model** (e.g. FLUX). The outfit the user picks is recorded and feeds future curation.
 
+The app is **single-user**: no user ids in the domain, ports or data; the user's location and time zone are configuration.
+
 The repository is at the very start: no source code, dependencies, or tooling exist yet. The web framework, package manager, database, test runner, weather/calendar sources, image-generation provider, and the curation approach itself (rules, scoring, an LLM, …) have not been chosen. Do not assume them; ask, or record the decision here once it is made.
 
 ## Architecture: hexagonal (ports and adapters)
