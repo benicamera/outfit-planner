@@ -37,16 +37,28 @@ Curation (choosing three outfits from the wardrobe given history, weather, and a
 | Concern | Port (outbound) | Example adapters |
 | --- | --- | --- |
 | Clothing collection | wardrobe repository | database, in-memory fake |
-| Past chosen outfits | outfit history repository | database, in-memory fake |
+| Daily suggestions, choices (= history) | suggestion repository | database, in-memory fake |
 | Weather | weather provider | a weather API |
 | Appointments | calendar / appointment source | a calendar API, manual entry |
-| Outfit images | outfit image generator | FLUX or another image model |
+| Curation | outfit curator | rule-based (in the domain), later an LLM |
+| Outfit images | outfit image generator, image store | FLUX or another image model; filesystem/object storage |
 
-The web UI/API is an inbound adapter that calls use cases such as "get today's outfits" and "choose an outfit". These names are illustrative; the actual ports and use cases are defined when the code is written. Keep provider-specific details (API clients, prompt formats for the image model, response schemas) inside the adapters.
+Past chosen outfits are not a separate store: each day's `DailySuggestion` records the three offered outfits, the weather and appointments they were curated for, and the user's choice, and history is the past suggestions. The domain enforces the rules for a valid day (three distinct, complete outfits from active wardrobe items); a curator only proposes ranked candidates. Images are keyed by the outfit's content, so an outfit seen again reuses its image.
+
+The web UI/API and a daily scheduler are inbound adapters that call use cases such as `CurateDay`, `RenderDayImages` and `ChooseOutfit`. The full design (types, port signatures, use cases, invariants, open questions) is in `docs/architecture.md`; change it there when the design changes. Keep provider-specific details (API clients, prompt formats for the image model, response schemas) inside the adapters.
 
 ### Package layout
 
-The concrete package layout is not fixed yet. When creating the first code, establish it (for example `domain/`, `application/`, `adapters/inbound/`, `adapters/outbound/`) and document the chosen layout here.
+```
+src/outfit_planner/
+  domain/          entities, value objects, rule-based curator (stdlib only)
+  application/     ports.py (typing.Protocol) and one module per use case
+  adapters/
+    inbound/       web/, scheduler/
+    outbound/      persistence/, weather/, calendar/, imaging/, curation/
+  bootstrap.py     composition root
+tests/             fakes.py (in-memory ports), domain/, application/, adapters/
+```
 
 ## Commands
 
