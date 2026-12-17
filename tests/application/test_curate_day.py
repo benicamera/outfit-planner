@@ -117,7 +117,7 @@ def test_wash_cycles_count_wears_older_than_four_weeks() -> None:
     assert list(day.current_round) == [Outfit(C), Outfit(D), Outfit(E)]
 
 
-def test_tomorrow_never_repeats_what_was_worn_today() -> None:
+def test_what_was_worn_today_ranks_below_tomorrows_first_three() -> None:
     world = World()
     world.weather.weather = None
     world.appointments.appointments = []

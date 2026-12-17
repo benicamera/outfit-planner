@@ -70,6 +70,7 @@ src/outfit_planner/
   adapters/
     inbound/       web/, scheduler/
     outbound/      persistence/, weather/, calendar/, imaging/, curation/
+  config.py        settings file (JSON) parsed into domain settings
   bootstrap.py     composition root
 tests/             fakes.py (in-memory ports), domain/, application/, adapters/
 ```
