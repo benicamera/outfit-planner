@@ -121,6 +121,7 @@ All domain objects are immutable values; changes return a new object.
 | dress codes | which of sport, casual, smart casual, business, formal it suits |
 | photo | required reference to the item's photo (the hash of its bytes; the photo store holds the bytes) |
 | retired | retired items are never deleted, because past days refer to them |
+| wash | optional wash cycle. After this many wears the item goes to the wash and is unavailable for this many days. Items without one, such as shoes and coats, never go to the wash |
 
 **Outfit**: the sorted set of item ids, equal by content. It can only be built from items that form a wearable outfit: one top and one bottom, or one one-piece; exactly one pair of shoes; at most one outerwear; any number of accessories; no retired items when suggesting.
 
@@ -130,7 +131,7 @@ All domain objects are immutable values; changes return a new object.
 
 **Appointment**: title, start, end, optional location, optional dress code (set when the source states it, otherwise inferred by the curator).
 
-**CurationContext**: everything a curator gets for one day: the date, the active wardrobe, the weather and appointments (each may be missing when its source was unavailable), and the recent days as history.
+**CurationContext**: everything a curator gets for one day: the date, the active wardrobe, the weather and appointments (each may be missing when its source was unavailable), and every earlier day as history. The domain needs every earlier day, because the wash cycles count wears from the first one. Its `available` items are the active items that are not in the wash that day.
 
 **DailySuggestion**: the one record of a day.
 
@@ -223,7 +224,8 @@ Flows:
 | A re-roll offers no outfit already offered that day | `DailySuggestion.reroll` |
 | No re-roll after something is worn | `DailySuggestion.reroll` |
 | At most one worn outfit per day | `DailySuggestion.worn` is the single field |
-| Suggested outfits use only active items in the collection | `start` / `reroll` resolve candidate ids against `ctx.wardrobe` |
+| Suggested outfits use only active items in the collection | `start` / `reroll` resolve candidate ids against `ctx.available` |
+| No suggested outfit holds an item that is in the wash | `ctx.available` leaves out items in the wash, derived from the worn history |
 | Every item has a photo | `ClothingItem.photo` is required; `AddItem` needs one |
 | An outfit is wearable (top+bottom or one-piece, shoes, ≤1 outerwear) | `Outfit.compose` |
 | One suggestion per day | `SuggestionRepository.save` upserts by day; `CurateDay` returns the existing one |
@@ -237,6 +239,7 @@ Flows:
 - **Re-roll, keeping rejected outfits** (decided 2026-12-17). The user can ask for three new outfits until something is worn that day. Each re-roll adds a round; earlier rounds are kept and count against those outfits when learning taste.
 - **Record outfits worn outside the suggestions** (decided 2026-12-17). The user can record any valid outfit from the wardrobe as what they wore. It replaces the chosen suggestion as the day's taste and variety signal.
 - **Item photos are required** (decided 2026-12-17). Every item has a photo, and the image adapter passes the photos to the model as reference images, so the generated outfit looks like the user's own clothes. This rules out text-only image models for the generator adapter.
+- **Wash cycles per item** (decided 2026-12-17). Each item can set how many wears it takes before washing and how many days the wash takes. Every n-th wear sends the item to the wash for the days after that wear, and the curator does not suggest it until it is back. The state is derived from the worn history, not stored, so changing the day's choice never leaves a wrong counter. Recording an outfit that was worn still accepts items in the wash.
 
 ### Stack (decided 2026-12-17)
 

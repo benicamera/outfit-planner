@@ -80,7 +80,7 @@ class DailySuggestion:
 def _pick_round(
     ctx: CurationContext, candidates: Iterable[Candidate], already_offered: frozenset[Outfit]
 ) -> Round:
-    active = {item.id: item for item in ctx.wardrobe if not item.retired}
+    active = {item.id: item for item in ctx.available}
     picked: list[Outfit] = []
     for candidate in candidates:
         if not all(item_id in active for item_id in candidate):
