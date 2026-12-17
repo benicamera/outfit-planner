@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 
-from outfit_planner.application.ports import Image, SourceUnavailable
+from outfit_planner.application.ports import Image, ImageGenerationFailed, SourceUnavailable
 from outfit_planner.domain.context import Appointment, CurationContext, DailyWeather
 from outfit_planner.domain.errors import ItemNotFound
+from outfit_planner.domain.outfit import OutfitKey
 from outfit_planner.domain.suggestion import Candidate, DailySuggestion
 from outfit_planner.domain.wardrobe import ClothingItem, ItemId, PhotoRef
 
@@ -77,6 +78,32 @@ class ScriptedCurator:
     def candidates(self, ctx: CurationContext) -> Iterable[Candidate]:
         self.seen.append(ctx)
         return list(self.proposals)
+
+
+@dataclass
+class FakeImageGenerator:
+    failing: set[frozenset[ItemId]] = field(default_factory=set[frozenset[ItemId]])
+    received: list[list[tuple[ItemId, Image]]] = field(
+        default_factory=list[list[tuple[ItemId, Image]]]
+    )
+
+    def generate(self, items: Sequence[tuple[ClothingItem, Image]]) -> Image:
+        self.received.append([(item.id, photo) for item, photo in items])
+        ids = frozenset(item.id for item, _ in items)
+        if ids in self.failing:
+            raise ImageGenerationFailed("model unavailable")
+        return Image("+".join(sorted(ids)).encode(), "image/png")
+
+
+class InMemoryImageStore:
+    def __init__(self) -> None:
+        self.images: dict[OutfitKey, Image] = {}
+
+    def get(self, key: OutfitKey) -> Image | None:
+        return self.images.get(key)
+
+    def put(self, key: OutfitKey, image: Image) -> None:
+        self.images[key] = image
 
 
 class InMemoryPhotoStore:
