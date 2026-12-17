@@ -1,6 +1,6 @@
 # Architecture
 
-Status: the domain and application layers are implemented in `src/outfit_planner/`. The only adapter so far is the Open-Meteo weather provider in `adapters/outbound/weather/`, and nothing wires it into an app yet. Product and stack decisions are in section 8. The web framework and the database are deliberately not decided yet; nothing in the domain or application layer depends on them.
+Status: the domain, the application layer and the first adapters are implemented in `src/outfit_planner/`. A command line (`outfit-planner`) drives the app, with JSON files for storage and Open-Meteo for the weather. The calendar and image adapters do not exist yet, so the CLI curates without appointments and renders no images. Product and stack decisions are in section 8. The web framework is deliberately not decided yet; nothing in the domain or application layer depends on it.
 
 ## 1. What the system touches
 
@@ -44,6 +44,7 @@ Shape B wins on the three criteria: each piece of state has one owner (suggestio
 ```mermaid
 flowchart LR
     subgraph inbound["Inbound adapters"]
+        cli["CLI"]
         web["Web UI<br/>(framework not decided)"]
         scheduler["Daily scheduler"]
     end
@@ -78,7 +79,7 @@ flowchart LR
     end
 
     subgraph outbound["Outbound adapters"]
-        db["Persistence<br/>(database not decided)"]
+        db["JSON files"]
         meteo["Open-Meteo"]
         ics["ICS feed"]
         bfl["BFL FLUX.2 pro"]
@@ -86,6 +87,7 @@ flowchart LR
         sysclock["System clock + time zone"]
     end
 
+    cli --> curate & reroll & choose & worn & wardrobeuc
     web --> curate & reroll & render & choose & worn & wardrobeuc & getimg
     scheduler --> curate & render
 
@@ -199,17 +201,19 @@ src/outfit_planner/
   application/       ports.py curate_day.py reroll_day.py render_day_images.py wear.py wardrobe.py
   adapters/
     inbound/
+      cli/           the `outfit-planner` command: today, reroll, choose, wore, weather, items, add, retire, wash
       web/           routes: today, re-roll, choose, record worn outfit, wardrobe CRUD with photo upload, image and photo by key
       scheduler/     daily job: CurateDay(today) then RenderDayImages(today)
     outbound/
-      persistence/   WardrobeRepository, SuggestionRepository (DB rows <-> domain)
-      weather/       Open-Meteo WeatherProvider
-      calendar/      ICS-feed AppointmentSource
+      persistence/   WardrobeRepository, SuggestionRepository as JSON files (wardrobe.json, days/YYYY-MM-DD.json)
+      weather/       Open-Meteo WeatherProvider; NoWeather when no location is set
+      calendar/      ICS-feed AppointmentSource; NoCalendar until it exists
       imaging/       BFL FLUX.2 [pro] OutfitImageGenerator (prompt template, API client)
-      storage/       ImageStore and ItemPhotoStore (filesystem or object storage)
+      storage/       ItemPhotoStore as files (photos/<sha256>.<ext>); later the ImageStore
       curation/      later: an LLM-backed OutfitCurator
-  config.py          the JSON settings file: parse into CurationSettings, write back
-  bootstrap.py       composition root: reads config, builds adapters, wires use cases
+      clock.py       SystemClock: today in the configured time zone
+  config.py          the JSON settings file: parse into Settings (CurationSettings, Location), write back
+  bootstrap.py       composition root: reads settings.json in the data folder, builds adapters, wires use cases
 tests/
   fakes.py           in-memory implementation of every port
   domain/ application/ adapters/
@@ -255,4 +259,5 @@ Flows:
 - **Weather: Open-Meteo.** No key. The adapter is configured with the user's coordinates and time zone and maps the daily forecast (min/max temperature, precipitation probability, wind, weather code) to `DailyWeather`.
 - **Appointments: ICS feed URL.** The adapter fetches the private iCal link, expands recurring events, and returns the day's events in the user's time zone. `dress_code` is `None` unless the event text marks it; the curator infers it otherwise.
 - **Outfit images: Black Forest Labs API, FLUX.2 [pro].** FLUX.2 accepts several reference images (BFL documents up to 10; some hosts allow fewer). The adapter sends the item photos as references with a prompt built from the item descriptions. If an outfit has more items than the endpoint accepts, it leaves out accessory photos first and describes those items in text only. The API runs asynchronously and returns a temporary result URL, so the adapter polls and downloads the image at once; nothing outside the adapter sees BFL URLs. The API key is a secret given to the composition root, never stored in the repository.
-- **Not decided yet, on purpose:** the web framework and UI, and the database. The domain, the application layer and the outbound adapters above can be built and tested first with the in-memory fakes in `tests/fakes.py`.
+- **JSON files and a command line first** (decided 2026-12-17). The user drives the app from a terminal with `outfit-planner`, an argparse CLI. The data lives in one folder, `$OUTFIT_PLANNER_HOME` or `~/.outfit-planner`: `settings.json`, `wardrobe.json` (one object keyed by item id), `days/YYYY-MM-DD.json` (one file per day) and `photos/<sha256>.<ext>`. JSON, because the standard library reads and writes it and a single user needs no database server. Each write replaces a whole file at once, so a crash never leaves half a file. A `location` section in `settings.json` turns on the Open-Meteo forecast and sets the time zone of today. Appointments are unavailable until the ICS adapter exists, so the CLI curates without them. Images are not rendered from the CLI yet, because no image generator adapter exists.
+- **Not decided yet, on purpose:** the web framework. The domain, the application layer and the outbound adapters above can be built and tested first with the in-memory fakes in `tests/fakes.py`.

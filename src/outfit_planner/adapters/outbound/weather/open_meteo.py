@@ -88,6 +88,13 @@ class OpenMeteoWeather:
         return parse_forecast(_get_json(f"{self.base_url}?{query}", self.timeout_s), day)
 
 
+class NoWeather:
+    """Satisfies `WeatherProvider` when the settings name no location."""
+
+    def forecast(self, day: date) -> DailyWeather:
+        raise SourceUnavailable("no location configured")
+
+
 def parse_forecast(raw: object, day: date) -> DailyWeather:
     """Reads the first day of an Open-Meteo daily forecast, which must be `day`."""
     daily = _object(_object(raw, "the response").get("daily"), "daily")

@@ -7,6 +7,9 @@ license = "MIT"
 requires-python = ">=3.12"
 dependencies = []
 
+[project.scripts]
+outfit-planner = "outfit_planner.adapters.inbound.cli.main:main"
+
 [dependency-groups]
 dev = ["pyright", "pytest", "ruff"]
 
