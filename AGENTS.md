@@ -25,7 +25,7 @@ Stack decisions so far:
 | Web framework / UI | **not decided yet**, deliberately deferred |
 | Database | **not decided yet**, deliberately deferred |
 
-The domain and application layers are implemented and tested with the in-memory fakes in `tests/fakes.py`. No adapters exist yet. Do not assume the web framework or the database: ask, or record the decision here once it is made.
+The domain and application layers are implemented and tested with the in-memory fakes in `tests/fakes.py`. The only adapter so far is the Open-Meteo weather provider in `adapters/outbound/weather/`, and nothing wires it into an app yet. Do not assume the web framework or the database: ask, or record the decision here once it is made.
 
 ## Architecture: hexagonal (ports and adapters)
 
