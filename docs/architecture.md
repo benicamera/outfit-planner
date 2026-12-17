@@ -150,11 +150,13 @@ Its operations:
 - **wear**: sets worn to an outfit that was not suggested. May be changed during the day.
 - Derived: the current round, the index of the chosen suggestion (if worn is one of them), and the rejected outfits (everything offered except worn). Rounds are never deleted, so rejected outfits stay as a taste signal.
 
-**RuleBasedCurator**: enumerates valid combinations from the wardrobe and yields them best first, by a score made of:
-- weather fit: warmth against temperature, waterproof items and outerwear against rain;
+**RuleBasedCurator**: enumerates valid combinations of the available items and yields them best first. It leaves accessories out, because they are optional and no rule scores them. The score has four parts:
+- weather fit: the distance between the outfit's warmth and a target warmth, plus a penalty for no waterproof item when rain is 50 % likely or more. The outfit's warmth is the mean warmth of the base layer plus the outerwear's warmth. The target rises one step per 3.5 °C below 24 °C;
 - occasion fit: every item suits the strictest dress code of the day (appointments without one are classified by keyword);
-- taste: similarity to recently worn outfits, a penalty for recently rejected ones;
-- variety: a penalty for items worn in the last few days, and the outfit worn yesterday is never suggested.
+- taste, over the last 28 days: for each item, the share of past days the user wore it minus the share of rejected outfits that held it, plus a penalty for an outfit the user rejected before;
+- variety: a penalty for items worn in the last few days. An outfit may be suggested again the next day, but it ranks after outfits of unworn items.
+
+Every threshold, weight and keyword above is a field of `CurationSettings`, injected into `RuleBasedCurator`. The defaults are the values above. `config.py` reads and writes the settings from a JSON file, which the composition root loads at startup.
 
 ## 5. Application (`outfit_planner.application`)
 
@@ -205,6 +207,7 @@ src/outfit_planner/
       imaging/       BFL FLUX.2 [pro] OutfitImageGenerator (prompt template, API client)
       storage/       ImageStore and ItemPhotoStore (filesystem or object storage)
       curation/      later: an LLM-backed OutfitCurator
+  config.py          the JSON settings file: parse into CurationSettings, write back
   bootstrap.py       composition root: reads config, builds adapters, wires use cases
 tests/
   fakes.py           in-memory implementation of every port
@@ -240,6 +243,9 @@ Flows:
 - **Re-roll, keeping rejected outfits** (decided 2026-12-17). The user can ask for three new outfits until something is worn that day. Each re-roll adds a round; earlier rounds are kept and count against those outfits when learning taste.
 - **Record outfits worn outside the suggestions** (decided 2026-12-17). The user can record any valid outfit from the wardrobe as what they wore. It replaces the chosen suggestion as the day's taste and variety signal.
 - **Item photos are required** (decided 2026-12-17). Every item has a photo, and the image adapter passes the photos to the model as reference images, so the generated outfit looks like the user's own clothes. This rules out text-only image models for the generator adapter.
+- **The curator suggests no accessories** (decided 2026-12-17). `RuleBasedCurator` builds its combinations without accessories, because no rule scores them and each accessory would multiply the number of combinations. The user can still record an outfit with accessories as what they wore.
+- **Curator settings in a file** (decided 2026-12-17). The curator's thresholds, weights and dress-code keywords are `CurationSettings`, injected at the composition root and read from a JSON settings file. JSON, because the standard library can both read and write it. Keyword lists in the file replace the default table whole, so a saved file loads back unchanged.
+- **Outfits may be worn on several days** (decided 2026-12-17). The curator no longer drops yesterday's outfit. The variety penalty ranks repeated items lower, and its weight is a setting.
 - **Wash cycles per item** (decided 2026-12-17). Each item can set how many wears it takes before washing and how many days the wash takes. Every n-th wear sends the item to the wash for the days after that wear, and the curator does not suggest it until it is back. The state is derived from the worn history, not stored, so changing the day's choice never leaves a wrong counter. Recording an outfit that was worn still accepts items in the wash. The user can also wash an item by hand. That is the one wash fact the history cannot hold, so the item stores the day of its last hand wash.
 
 ### Stack (decided 2026-12-17)
