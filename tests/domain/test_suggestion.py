@@ -1,10 +1,12 @@
+from datetime import timedelta
+
 import pytest
 
 from outfit_planner.domain.errors import AlreadyWorn, InvalidChoice, NotEnoughOutfits
 from outfit_planner.domain.outfit import Outfit
 from outfit_planner.domain.suggestion import DailySuggestion
-from outfit_planner.domain.wardrobe import Category, ItemId
-from tests.builders import appointment, context, ids, item, wardrobe, weather
+from outfit_planner.domain.wardrobe import Category, ItemId, WashCycle
+from tests.builders import DAY, appointment, context, ids, item, wardrobe, weather
 
 A = ids("tee", "jeans", "sneakers")
 B = ids("sweater", "jeans", "boots")
@@ -43,6 +45,17 @@ def test_start_skips_retired_items() -> None:
     day = DailySuggestion.start(context(items), [C, A, B, E])
 
     assert list(day.current_round) == outfits(A, B, E)
+
+
+def test_start_skips_items_in_the_wash() -> None:
+    once = WashCycle(wears=1, days=2)
+    items = [i for i in wardrobe() if i.id != "jeans"] + [item("jeans", Category.BOTTOM, wash=once)]
+    offered = (Outfit(A), Outfit(B), Outfit(C))
+    yesterday = DailySuggestion(DAY - timedelta(days=1), (offered,), None, None, Outfit(A))
+
+    day = DailySuggestion.start(context(items, history=[yesterday]), [A, B, C, D, E])
+
+    assert list(day.current_round) == outfits(C, D, E)
 
 
 def test_start_fails_without_three_outfits() -> None:
