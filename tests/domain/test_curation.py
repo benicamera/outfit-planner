@@ -6,7 +6,7 @@ from outfit_planner.domain.context import CurationContext
 from outfit_planner.domain.curation import RuleBasedCurator, infer_dress_code, required_dress_code
 from outfit_planner.domain.outfit import Outfit
 from outfit_planner.domain.suggestion import DailySuggestion
-from outfit_planner.domain.wardrobe import Category, DressCode, ItemId
+from outfit_planner.domain.wardrobe import Category, DressCode, ItemId, WashCycle
 from tests.builders import DAY, appointment, context, ids, item, wardrobe, weather
 
 A = ids("tee", "jeans", "sneakers")
@@ -116,6 +116,21 @@ def test_taste_favours_what_was_worn_and_disfavours_what_was_turned_down() -> No
 
     assert candidates[0] == A
     assert set(candidates[-2:]) == {B, C}
+
+
+def test_items_in_the_wash_are_not_proposed() -> None:
+    jeans = item("jeans", Category.BOTTOM, wash=WashCycle(wears=1, days=2))
+    items = [i for i in wardrobe() if i.id != "jeans"] + [jeans]
+
+    candidates = ranked(context(items, history=[worn_day(2, A, [A, B, C])]))
+
+    assert candidates
+    assert not any("jeans" in candidate for candidate in candidates)
+
+
+def test_taste_looks_back_four_weeks() -> None:
+    assert ranked(context(history=[worn_day(29, A, [A, B, C])])) == ranked(context())
+    assert ranked(context(history=[worn_day(28, A, [A, B, C])])) != ranked(context())
 
 
 def test_same_context_gives_the_same_ranking() -> None:
