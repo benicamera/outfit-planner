@@ -25,7 +25,7 @@ Stack decisions so far:
 | UI | CLI (argparse); the web framework is still undecided |
 | Database | JSON files in a data folder (`wardrobe.json`, `days/`, `photos/`), chosen for the CLI |
 
-The domain and application layers are tested with the in-memory fakes in `tests/fakes.py`. The adapters so far are the CLI, file storage (JSON files and photos), the Open-Meteo weather and the system clock. The calendar and image adapters do not exist yet. Do not assume the web framework: ask, or record the decision here once it is made.
+The domain and application layers are tested with the in-memory fakes in `tests/fakes.py`. The adapters so far are the CLI, file storage (JSON files and photos), the Open-Meteo weather, the system clock and the BFL FLUX.2 [pro] image generator (`adapters/outbound/imaging/bfl_flux.py`, tested against a local fake of the API in `tests/adapters/fake_bfl.py`). The calendar adapter and a file-backed image store do not exist yet, and the image generator is not wired into the composition root. Do not assume the web framework: ask, or record the decision here once it is made.
 
 ## Architecture: hexagonal (ports and adapters)
 
@@ -69,7 +69,7 @@ src/outfit_planner/
   application/     ports.py (typing.Protocol) and one module per use case
   adapters/
     inbound/       cli/, later web/ and scheduler/
-    outbound/      persistence/, storage/, weather/, calendar/, clock.py, later imaging/ and curation/
+    outbound/      persistence/, storage/, weather/, calendar/, imaging/, clock.py, later curation/
   config.py        settings file (JSON) parsed into domain settings
   bootstrap.py     composition root
 tests/             fakes.py (in-memory ports), domain/, application/, adapters/
