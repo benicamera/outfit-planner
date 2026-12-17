@@ -29,6 +29,7 @@ TASTE_WEIGHT = 2.0
 REJECTED_OUTFIT_PENALTY = 3.0
 RECENTLY_WORN_ITEM_PENALTY = 1.5
 VARIETY_DAYS = 3
+TASTE_DAYS = 28
 
 DRESS_CODE_KEYWORDS: dict[DressCode, tuple[str, ...]] = {
     DressCode.FORMAL: ("wedding", "gala", "funeral", "opera", "black tie", "ball"),
@@ -86,7 +87,7 @@ class _DaySignals:
 
     @classmethod
     def of(cls, ctx: CurationContext) -> _DaySignals:
-        past = [day for day in ctx.history if day.day < ctx.day]
+        past = [day for day in ctx.history if 0 < (ctx.day - day.day).days <= TASTE_DAYS]
         worn_days = [day for day in past if day.worn is not None]
         rejected = [outfit for day in past for outfit in day.rejected]
         recent = [day for day in worn_days if (ctx.day - day.day).days <= VARIETY_DAYS]
@@ -150,7 +151,7 @@ class RuleBasedCurator:
     def candidates(self, ctx: CurationContext) -> Iterator[tuple[ItemId, ...]]:
         day = _DaySignals.of(ctx)
         ranked: list[tuple[float, Outfit]] = []
-        for items in _combinations(ctx.wardrobe):
+        for items in _combinations(ctx.available):
             outfit = Outfit.compose(items)
             if outfit == day.yesterday:
                 continue
@@ -159,11 +160,10 @@ class RuleBasedCurator:
         return (outfit.item_ids for _, outfit in ranked)
 
 
-def _combinations(wardrobe: Sequence[ClothingItem]) -> Iterator[tuple[ClothingItem, ...]]:
+def _combinations(available: Sequence[ClothingItem]) -> Iterator[tuple[ClothingItem, ...]]:
     by_category: dict[Category, list[ClothingItem]] = {category: [] for category in Category}
-    for item in wardrobe:
-        if not item.retired:
-            by_category[item.category].append(item)
+    for item in available:
+        by_category[item.category].append(item)
     bases: list[tuple[ClothingItem, ...]] = [
         *itertools.product(by_category[Category.TOP], by_category[Category.BOTTOM]),
         *((one_piece,) for one_piece in by_category[Category.ONE_PIECE]),

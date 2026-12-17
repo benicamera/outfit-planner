@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import date, timedelta
 from enum import Enum, IntEnum
 from typing import NewType
 
@@ -34,6 +36,20 @@ class DressCode(IntEnum):
 
 
 @dataclass(frozen=True)
+class WashCycle:
+    """After `wears` wears the item goes to the wash and is unavailable for `days` days."""
+
+    wears: int
+    days: int
+
+    def __post_init__(self) -> None:
+        if self.wears < 1:
+            raise InvalidItem("an item is worn at least once before washing")
+        if self.days < 0:
+            raise InvalidItem("washing cannot take a negative number of days")
+
+
+@dataclass(frozen=True)
 class ItemDetails:
     """The part of an item the user edits."""
 
@@ -44,6 +60,7 @@ class ItemDetails:
     colors: tuple[str, ...] = ()
     description: str = ""
     waterproof: bool = False
+    wash: WashCycle | None = None
 
     def __post_init__(self) -> None:
         if not self.name.strip():
@@ -76,3 +93,21 @@ class ClothingItem:
 
     def retire(self) -> ClothingItem:
         return dataclasses.replace(self, retired=True)
+
+    def in_laundry(self, worn_on: Iterable[date], day: date) -> bool:
+        """Whether the item is in the wash on `day`, given the days it was worn.
+
+        Every `wash.wears`-th wear sends it to the wash for the `wash.days` days after that
+        wear. A wear while it is in the wash counts toward the next cycle.
+        """
+        cycle = self.details.wash
+        if cycle is None:
+            return False
+        wears = 0
+        back_after: date | None = None
+        for worn in sorted(d for d in worn_on if d < day):
+            wears += 1
+            if wears == cycle.wears:
+                wears = 0
+                back_after = worn + timedelta(days=cycle.days)
+        return back_after is not None and day <= back_after
