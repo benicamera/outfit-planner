@@ -111,13 +111,23 @@ def test_no_reroll_once_an_outfit_is_chosen(cli: Cli, ids: dict[str, str]) -> No
     assert result.err.startswith("error: ")
 
 
-def test_another_worn_outfit_is_shown_by_its_item_prefixes(cli: Cli, ids: dict[str, str]) -> None:
+def test_another_worn_outfit_is_shown_by_its_item_prefixes(
+    cli: Cli, ids: dict[str, str], tmp_path: Path
+) -> None:
+    """The outfit holds an accessory, which the curator never suggests, so it is never one
+    of the three, whatever the random item ids make the ranking."""
+    photo = tmp_path / "scarf.png"
+    photo.write_bytes(PNG + b"scarf")
+    scarf = cli(
+        "add", "scarf", "--category", "accessory", "--warmth", "2", "--dress-code", "casual",
+        "--photo", str(photo),
+    ).out.strip()  # fmt: skip
     cli("today", "--date", DAY)
 
-    result = cli("wore", ids["boots"][:5], ids["dress"], ids["coat"][:8], "--date", DAY)
+    result = cli("wore", ids["boots"][:5], ids["dress"], ids["coat"][:8], scarf, "--date", DAY)
 
     assert result.code == 0
-    assert "worn: dress, coat, boots" in result.out.splitlines()
+    assert "worn: dress, coat, boots, scarf" in result.out.splitlines()
 
 
 def test_an_item_prefix_that_matches_nothing_is_an_error(cli: Cli, ids: dict[str, str]) -> None:
