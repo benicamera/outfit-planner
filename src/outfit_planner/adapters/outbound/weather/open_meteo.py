@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Mapping
 from datetime import date
-from typing import cast
+from typing import IO, cast
 
 from outfit_planner.application.ports import SourceUnavailable
 from outfit_planner.domain.context import DailyWeather
@@ -21,6 +21,8 @@ RAIN = "precipitation_probability_max"
 WIND = "wind_speed_10m_max"
 CODE = "weather_code"
 DAILY = (MIN_TEMP, MAX_TEMP, RAIN, WIND, CODE)
+MAX_BODY_BYTES = 1024 * 1024
+"""A one-day forecast is about 1 KB, so anything near this is not a forecast."""
 
 WEATHER_CODES: Mapping[int, str] = {
     0: "clear sky",
@@ -109,23 +111,31 @@ def parse_forecast(raw: object, day: date) -> DailyWeather:
 def _get_json(url: str, timeout_s: float) -> object:
     try:
         with urllib.request.urlopen(url, timeout=timeout_s) as response:
-            body: bytes = response.read()
+            body = _read_limited(response)
     except urllib.error.HTTPError as error:
         raise SourceUnavailable(f"Open-Meteo answered {error.code}: {_reason(error)}") from error
     except urllib.error.URLError as error:
         raise SourceUnavailable(f"Open-Meteo is unreachable: {error.reason}") from error
     except (OSError, http.client.HTTPException) as error:
         raise SourceUnavailable(f"Open-Meteo is unreachable: {error}") from error
+    if body is None:
+        raise SourceUnavailable(f"Open-Meteo sent more than {MAX_BODY_BYTES} bytes")
     try:
         return json.loads(body)
     except ValueError as error:
         raise SourceUnavailable(f"Open-Meteo did not answer in JSON: {error}") from error
 
 
+def _read_limited(response: IO[bytes]) -> bytes | None:
+    """The body, or None when it is longer than `MAX_BODY_BYTES`."""
+    body = response.read(MAX_BODY_BYTES + 1)
+    return None if len(body) > MAX_BODY_BYTES else body
+
+
 def _reason(error: urllib.error.HTTPError) -> str:
     """Open-Meteo explains a refusal as `{"error": true, "reason": "..."}`."""
     try:
-        body: object = json.loads(error.read())
+        body: object = json.loads(_read_limited(error) or b"")
     except (ValueError, OSError):
         return str(error.reason)
     reason = cast(dict[str, object], body).get("reason") if isinstance(body, dict) else None
