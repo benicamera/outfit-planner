@@ -25,7 +25,7 @@ Stack decisions so far:
 | Web framework / UI | **not decided yet**, deliberately deferred |
 | Database | **not decided yet**, deliberately deferred |
 
-No source code exists yet. Do not assume the web framework or the database: ask, or record the decision here once it is made. Until then, the domain, application layer and non-web adapters can be built and tested with in-memory fakes.
+The domain and application layers are implemented and tested with the in-memory fakes in `tests/fakes.py`; no adapters exist yet. Do not assume the web framework or the database: ask, or record the decision here once it is made.
 
 ## Architecture: hexagonal (ports and adapters)
 
@@ -76,7 +76,7 @@ tests/             fakes.py (in-memory ports), domain/, application/, adapters/
 
 ## Commands
 
-The project has no `pyproject.toml` yet. Once it does (uv project), these are the commands; update this section if they change:
+The project is a uv project; update this section if the commands change:
 
 - Install dependencies: `uv sync`
 - Run all tests: `uv run pytest`

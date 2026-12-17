@@ -1,6 +1,6 @@
 # Architecture
 
-Status: design agreed, before any code. Product and stack decisions are in section 8. The web framework and the database are deliberately not decided yet; nothing in the domain or application layer depends on them.
+Status: the domain and application layers are implemented (`src/outfit_planner/`); no adapters yet. Product and stack decisions are in section 8. The web framework and the database are deliberately not decided yet; nothing in the domain or application layer depends on them.
 
 ## 1. What the system touches
 
@@ -148,10 +148,10 @@ Its operations:
 - **wear**: sets worn to an outfit that was not suggested. May be changed during the day.
 - Derived: the current round, the index of the chosen suggestion (if worn is one of them), and the rejected outfits (everything offered except worn). Rounds are never deleted, so rejected outfits stay as a taste signal.
 
-**RuleBasedCurator**: enumerates valid combinations from the wardrobe and yields them best first, by a score made of:
-- weather fit: warmth against temperature, waterproof items and outerwear against rain;
+**RuleBasedCurator**: enumerates valid combinations from the wardrobe, without accessories (they are optional and no rule scores them), and yields them best first, by a score made of:
+- weather fit: outfit warmth (mean of the base layer plus the outerwear's warmth) against a target that rises one step per 3.5 °C below 24 °C, and a penalty for no waterproof item when rain is 50 % likely or more;
 - occasion fit: every item suits the strictest dress code of the day (appointments without one are classified by keyword);
-- taste: similarity to recently worn outfits, a penalty for recently rejected ones;
+- taste: per item, the share of past days it was worn minus the share of rejected outfits it was in, and a penalty for an outfit that was rejected before;
 - variety: a penalty for items worn in the last few days, and the outfit worn yesterday is never suggested.
 
 ## 5. Application (`outfit_planner.application`)
@@ -191,7 +191,7 @@ The view the UI needs for a day (current outfits with their items and keys, the 
 ```
 src/outfit_planner/
   domain/            wardrobe.py outfit.py context.py suggestion.py curation.py errors.py
-  application/       ports.py curate_day.py reroll_day.py render_day_images.py wear.py wardrobe.py
+  application/       ports.py curate_day.py reroll_day.py render_day_images.py (with GetOutfitImage) wear.py wardrobe.py
   adapters/
     inbound/
       web/           routes: today, re-roll, choose, record worn outfit, wardrobe CRUD with photo upload, image and photo by key

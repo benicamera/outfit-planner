@@ -2,7 +2,7 @@
 
 A web app that suggests what to wear. Every day it curates three outfits for you from your own clothing collection, and shows each one as an AI-generated image.
 
-> **Status:** early development — nothing runnable yet.
+> **Status:** early development. The curation logic is in place and tested; there is no web UI yet.
 
 ## How it works
 
@@ -26,7 +26,12 @@ The app follows **hexagonal architecture** (ports and adapters): the domain and 
 
 ## Getting started
 
-_Setup instructions will be added once the first code lands._
+Install [uv](https://docs.astral.sh/uv/), then:
+
+```bash
+uv sync
+uv run pytest
+```
 
 ## License
 
