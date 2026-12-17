@@ -3,7 +3,13 @@ from datetime import timedelta
 import pytest
 
 from outfit_planner.domain.context import CurationContext
-from outfit_planner.domain.curation import RuleBasedCurator, infer_dress_code, required_dress_code
+from outfit_planner.domain.curation import (
+    CurationSettings,
+    RuleBasedCurator,
+    infer_dress_code,
+    required_dress_code,
+)
+from outfit_planner.domain.errors import InvalidSettings
 from outfit_planner.domain.outfit import Outfit
 from outfit_planner.domain.suggestion import DailySuggestion
 from outfit_planner.domain.wardrobe import Category, DressCode, ItemId, WashCycle
@@ -95,10 +101,34 @@ def test_no_appointments_means_no_dress_code() -> None:
     assert required_dress_code([appointment("Yoga"), appointment("Gala")]) == DressCode.FORMAL
 
 
-def test_yesterdays_outfit_is_never_suggested() -> None:
-    history = [worn_day(1, A, [A, B, C])]
+def test_yesterdays_outfit_can_be_worn_again_but_ranks_after_fresh_ones() -> None:
+    candidates = ranked(context(history=[worn_day(1, A, [A, B, C])]))
 
-    assert A not in ranked(context(history=history))
+    assert A in candidates
+    assert candidates.index(A) > candidates.index(ids("dress", "boots"))
+
+
+def test_settings_are_injected() -> None:
+    history = [worn_day(1, A, [A, B, C])]
+    loyal = CurationSettings(taste_weight=100.0, recently_worn_item_penalty=0.0)
+
+    assert next(RuleBasedCurator(loyal).candidates(context(history=history))) == A
+
+
+def test_dress_code_keywords_are_settings() -> None:
+    german = CurationSettings(dress_code_keywords={DressCode.BUSINESS: ("kundentermin",)})
+
+    assert infer_dress_code(appointment("Kundentermin Müller"), german) == DressCode.BUSINESS
+    assert infer_dress_code(appointment("Client pitch"), german) == DressCode.CASUAL
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"degrees_per_warmth_step": 0}, {"rain_probability": 101}, {"taste_days": -1}],
+)
+def test_nonsense_settings_are_rejected(bad: dict[str, float]) -> None:
+    with pytest.raises(InvalidSettings):
+        CurationSettings(**bad)  # pyright: ignore[reportArgumentType]
 
 
 def test_items_worn_in_the_last_days_rank_lower() -> None:
