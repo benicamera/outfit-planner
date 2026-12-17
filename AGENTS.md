@@ -14,7 +14,18 @@ Each curated outfit is **visualized with an image-generation model** (e.g. FLUX)
 
 The app is **single-user**: no user ids in the domain, ports or data; the user's location and time zone are configuration. Curation is **rule-based** (a pure `RuleBasedCurator` in the domain); an LLM curator may be added later as an adapter behind the same port.
 
-The repository is at the very start: no source code, dependencies, or tooling exist yet. The web framework, package manager, database, test runner, weather/calendar sources, image-generation provider, and the curation approach itself (rules, scoring, an LLM, …) have not been chosen. Do not assume them; ask, or record the decision here once it is made.
+Stack decisions so far:
+
+| Concern | Choice |
+| --- | --- |
+| Tooling | uv (Python, dependencies, lockfile), pytest, ruff (lint + format), pyright |
+| Weather | Open-Meteo (no API key) |
+| Appointments | a private ICS feed URL (works for Google, Outlook, iCloud) |
+| Outfit images | Black Forest Labs API, FLUX.2 [pro], with the item photos as reference images |
+| Web framework / UI | **not decided yet**, deliberately deferred |
+| Database | **not decided yet**, deliberately deferred |
+
+No source code exists yet. Do not assume the web framework or the database: ask, or record the decision here once it is made. Until then, the domain, application layer and non-web adapters can be built and tested with in-memory fakes.
 
 ## Architecture: hexagonal (ports and adapters)
 
@@ -65,4 +76,11 @@ tests/             fakes.py (in-memory ports), domain/, application/, adapters/
 
 ## Commands
 
-None yet. When tooling is added, record here how to install dependencies, run the app, run all tests, run a single test, and lint/format.
+The project has no `pyproject.toml` yet. Once it does (uv project), these are the commands; update this section if they change:
+
+- Install dependencies: `uv sync`
+- Run all tests: `uv run pytest`
+- Run a single test: `uv run pytest tests/path/test_file.py::test_name`
+- Lint / format: `uv run ruff check .` and `uv run ruff format .`
+- Type check: `uv run pyright`
+- Run the app: not defined until the web framework is chosen.

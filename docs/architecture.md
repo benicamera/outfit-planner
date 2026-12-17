@@ -1,6 +1,6 @@
 # Architecture
 
-Status: design agreed, before any code. The product decisions are in section 7. Framework, database, package manager and providers are still open (see `AGENTS.md`); nothing here depends on them.
+Status: design agreed, before any code. Product and stack decisions are in section 7. The web framework and the database are deliberately not decided yet; nothing in the domain or application layer depends on them.
 
 ## 1. What the system touches
 
@@ -252,9 +252,9 @@ src/outfit_planner/
       scheduler/     daily job: CurateDay(today) then RenderDayImages(today)
     outbound/
       persistence/   WardrobeRepository, SuggestionRepository (DB rows <-> domain)
-      weather/       a WeatherProvider for the chosen API
-      calendar/      an AppointmentSource (calendar API, or manual entry stored in the DB)
-      imaging/       OutfitImageGenerator for a FLUX model with reference images (prompt template, API client)
+      weather/       Open-Meteo WeatherProvider
+      calendar/      ICS-feed AppointmentSource
+      imaging/       BFL FLUX.2 [pro] OutfitImageGenerator (prompt template, API client)
       storage/       ImageStore and ItemPhotoStore (filesystem or object storage)
       curation/      later: an LLM-backed OutfitCurator
   bootstrap.py       composition root: reads config, builds adapters, wires use cases
@@ -291,3 +291,11 @@ Flows:
 - **Re-roll, keeping rejected outfits** (decided 2026-12-17). The user can ask for three new outfits until something is worn that day. Each re-roll adds a round; earlier rounds are kept and count against those outfits when learning taste.
 - **Record outfits worn outside the suggestions** (decided 2026-12-17). The user can record any valid outfit from the wardrobe as what they wore. It replaces the chosen suggestion as the day's taste and variety signal.
 - **Item photos are required** (decided 2026-12-17). Every item has a photo, and the image adapter passes the photos to the model as reference images, so the generated outfit looks like the user's own clothes. This rules out text-only image models for the generator adapter.
+
+### Stack (decided 2026-12-17)
+
+- **Tooling:** uv, pytest, ruff, pyright. Commands are in `AGENTS.md`.
+- **Weather: Open-Meteo.** No key. The adapter is configured with the user's coordinates and time zone and maps the daily forecast (min/max temperature, precipitation probability, wind, weather code) to `DailyWeather`.
+- **Appointments: ICS feed URL.** The adapter fetches the private iCal link, expands recurring events, and returns the day's events in the user's time zone. `dress_code` is `None` unless the event text marks it; the curator infers it otherwise.
+- **Outfit images: Black Forest Labs API, FLUX.2 [pro].** FLUX.2 accepts several reference images (BFL documents up to 10; some hosts allow fewer). The adapter sends the item photos as references with a prompt built from the item descriptions. If an outfit has more items than the endpoint accepts, it leaves out accessory photos first and describes those items in text only. The API runs asynchronously and returns a temporary result URL, so the adapter polls and downloads the image at once; nothing outside the adapter sees BFL URLs. The API key is a secret given to the composition root, never stored in the repository.
+- **Not decided yet, on purpose:** the web framework and UI, and the database. The domain, the application layer and the outbound adapters above can be built and tested first with the in-memory fakes in `tests/fakes.py`.
