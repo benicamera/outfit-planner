@@ -196,7 +196,7 @@ The view the UI needs for a day (current outfits with their items and keys, the 
 ```
 src/outfit_planner/
   domain/            wardrobe.py outfit.py context.py suggestion.py curation.py errors.py
-  application/       ports.py curate_day.py reroll_day.py render_day_images.py wear.py wardrobe.py (with WashItem)
+  application/       ports.py curate_day.py reroll_day.py render_day_images.py wear.py wardrobe.py
   adapters/
     inbound/
       web/           routes: today, re-roll, choose, record worn outfit, wardrobe CRUD with photo upload, image and photo by key
