@@ -2,7 +2,7 @@
 
 A web app that suggests what to wear. Every day it curates three outfits for you from your own clothing collection, and shows each one as an AI-generated image.
 
-> **Status:** early development — nothing runnable yet.
+> **Status:** early development — the curation logic is implemented and tested; there is no web UI or real weather, calendar or image integration yet.
 
 ## How it works
 
@@ -22,11 +22,15 @@ The app follows **hexagonal architecture** (ports and adapters): the domain and 
 
 - Python
 - Outfit images: an image-generation model such as FLUX
-- Web framework, database, weather and calendar sources, and tooling: _to be decided_
+- Tooling: uv, pytest, ruff
+- Web framework, database, weather and calendar sources: _to be decided_
 
 ## Getting started
 
-_Setup instructions will be added once the first code lands._
+```bash
+uv sync
+uv run pytest
+```
 
 ## License
 
