@@ -121,6 +121,7 @@ All domain objects are immutable values; changes return a new object.
 | dress codes | which of sport, casual, smart casual, business, formal it suits |
 | photo | required reference to the item's photo (the hash of its bytes; the photo store holds the bytes) |
 | retired | retired items are never deleted, because past days refer to them |
+| wash | optional wash cycle. After this many wears the item goes to the wash and is unavailable for this many days. Items without one, such as shoes and coats, never go to the wash |
 
 **Outfit**: the sorted set of item ids, equal by content. It can only be built from items that form a wearable outfit: one top and one bottom, or one one-piece; exactly one pair of shoes; at most one outerwear; any number of accessories; no retired items when suggesting.
 
@@ -130,7 +131,7 @@ All domain objects are immutable values; changes return a new object.
 
 **Appointment**: title, start, end, optional location, optional dress code (set when the source states it, otherwise inferred by the curator).
 
-**CurationContext**: everything a curator gets for one day: the date, the active wardrobe, the weather and appointments (each may be missing when its source was unavailable), and the recent days as history.
+**CurationContext**: everything a curator gets for one day: the date, the active wardrobe, the weather and appointments (each may be missing when its source was unavailable), and every earlier day as history. The domain needs every earlier day, because the wash cycles count wears from the first one. Its `available` items are the active items that are not in the wash that day.
 
 **DailySuggestion**: the one record of a day.
 
@@ -148,10 +149,10 @@ Its operations:
 - **wear**: sets worn to an outfit that was not suggested. May be changed during the day.
 - Derived: the current round, the index of the chosen suggestion (if worn is one of them), and the rejected outfits (everything offered except worn). Rounds are never deleted, so rejected outfits stay as a taste signal.
 
-**RuleBasedCurator**: enumerates valid combinations from the wardrobe and yields them best first. It leaves accessories out, because they are optional and no rule scores them. The score has four parts:
+**RuleBasedCurator**: enumerates valid combinations of the available items and yields them best first. It leaves accessories out, because they are optional and no rule scores them. The score has four parts:
 - weather fit: the distance between the outfit's warmth and a target warmth, plus a penalty for no waterproof item when rain is 50 % likely or more. The outfit's warmth is the mean warmth of the base layer plus the outerwear's warmth. The target rises one step per 3.5 °C below 24 °C;
 - occasion fit: every item suits the strictest dress code of the day (appointments without one are classified by keyword);
-- taste: for each item, the share of past days the user wore it minus the share of rejected outfits that held it, plus a penalty for an outfit the user rejected before;
+- taste, over the last 28 days: for each item, the share of past days the user wore it minus the share of rejected outfits that held it, plus a penalty for an outfit the user rejected before;
 - variety: a penalty for items worn in the last few days, and the outfit worn yesterday is never suggested.
 
 ## 5. Application (`outfit_planner.application`)
@@ -161,7 +162,7 @@ Ports are `typing.Protocol`s in `application/ports.py`:
 | Port | Responsibility |
 | --- | --- |
 | WardrobeRepository | list active items, load items by id (retired included), save an item |
-| SuggestionRepository | load a day, load recent days before a date, save a day (one record per day) |
+| SuggestionRepository | load a day, load every day before a date, save a day (one record per day) |
 | WeatherProvider | the forecast for a day; fails with "source unavailable" |
 | AppointmentSource | the appointments on a day; fails with "source unavailable" |
 | OutfitCurator | given a curation context, yield candidate outfits best first |
@@ -223,7 +224,8 @@ Flows:
 | A re-roll offers no outfit already offered that day | `DailySuggestion.reroll` |
 | No re-roll after something is worn | `DailySuggestion.reroll` |
 | At most one worn outfit per day | `DailySuggestion.worn` is the single field |
-| Suggested outfits use only active items in the collection | `start` / `reroll` resolve candidate ids against `ctx.wardrobe` |
+| Suggested outfits use only active items in the collection | `start` / `reroll` resolve candidate ids against `ctx.available` |
+| No suggested outfit holds an item that is in the wash | `ctx.available` leaves out items in the wash, derived from the worn history |
 | Every item has a photo | `ClothingItem.photo` is required; `AddItem` needs one |
 | An outfit is wearable (top+bottom or one-piece, shoes, ≤1 outerwear) | `Outfit.compose` |
 | One suggestion per day | `SuggestionRepository.save` upserts by day; `CurateDay` returns the existing one |
@@ -238,6 +240,7 @@ Flows:
 - **Record outfits worn outside the suggestions** (decided 2026-12-17). The user can record any valid outfit from the wardrobe as what they wore. It replaces the chosen suggestion as the day's taste and variety signal.
 - **Item photos are required** (decided 2026-12-17). Every item has a photo, and the image adapter passes the photos to the model as reference images, so the generated outfit looks like the user's own clothes. This rules out text-only image models for the generator adapter.
 - **The curator suggests no accessories** (decided 2026-12-17). `RuleBasedCurator` builds its combinations without accessories, because no rule scores them and each accessory would multiply the number of combinations. The user can still record an outfit with accessories as what they wore.
+- **Wash cycles per item** (decided 2026-12-17). Each item can set how many wears it takes before washing and how many days the wash takes. Every n-th wear sends the item to the wash for the days after that wear, and the curator does not suggest it until it is back. The state is derived from the worn history, not stored, so changing the day's choice never leaves a wrong counter. Recording an outfit that was worn still accepts items in the wash.
 
 ### Stack (decided 2026-12-17)
 
