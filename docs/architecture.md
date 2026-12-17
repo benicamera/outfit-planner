@@ -243,10 +243,10 @@ Flows:
 ## 7. Decisions
 
 - **Single user** (decided 2026-12-17). There is no `UserId` in the domain, the ports or the stored data. The user's location and time zone are app configuration. Supporting several users later would mean adding a `UserId` to every port and to `DailySuggestion`, plus a data migration.
+- **Rule-based curation first** (decided 2026-12-17). `RuleBasedCurator` in the domain is the only curator for now. An LLM curator may come later as an adapter in `adapters/outbound/curation/`, implementing the same `OutfitCurator` port, with no change to the use cases.
 
 ## 8. Open questions (defaults in use until decided)
 
-1. **Curation approach.** Default: `RuleBasedCurator`. An LLM curator goes in `adapters/outbound/curation/` without changing the use cases.
-2. **Re-roll.** No way to ask for three new outfits yet. If wanted: a `RecurateDay` use case that replaces an unchosen day, and possibly keeps the rejected outfits as a negative taste signal.
-3. **Wearing something not suggested.** Not recorded. If wanted, `DailySuggestion` gets an optional `worn: Outfit` that overrides `chosen` for taste.
-4. **Item photos as image-model input.** `ClothingItem` has no photo yet. Models that take reference images (e.g. FLUX Kontext) would need a photo ref on the item and an `ItemPhotoStore` port.
+1. **Re-roll.** No way to ask for three new outfits yet. If wanted: a `RecurateDay` use case that replaces an unchosen day, and possibly keeps the rejected outfits as a negative taste signal.
+2. **Wearing something not suggested.** Not recorded. If wanted, `DailySuggestion` gets an optional `worn: Outfit` that overrides `chosen` for taste.
+3. **Item photos as image-model input.** `ClothingItem` has no photo yet. Models that take reference images (e.g. FLUX Kontext) would need a photo ref on the item and an `ItemPhotoStore` port.
