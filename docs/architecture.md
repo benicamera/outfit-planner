@@ -1,6 +1,6 @@
 # Architecture
 
-Status: design agreed, before any code. Product and stack decisions are in section 8. The web framework and the database are deliberately not decided yet; nothing in the domain or application layer depends on them.
+Status: the domain and application layers are implemented in `src/outfit_planner/`. No adapters exist yet. Product and stack decisions are in section 8. The web framework and the database are deliberately not decided yet; nothing in the domain or application layer depends on them.
 
 ## 1. What the system touches
 

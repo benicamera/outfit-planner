@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Protocol
 
 from outfit_planner.domain.context import Appointment, CurationContext, DailyWeather
+from outfit_planner.domain.outfit import OutfitKey
 from outfit_planner.domain.suggestion import Candidate, DailySuggestion
 from outfit_planner.domain.wardrobe import ClothingItem, ItemId, PhotoRef
 
@@ -20,6 +21,10 @@ class Image:
 
 class SourceUnavailable(Exception):
     """A weather or appointment source could not answer."""
+
+
+class ImageGenerationFailed(Exception):
+    pass
 
 
 class WardrobeRepository(Protocol):
@@ -60,6 +65,18 @@ class OutfitCurator(Protocol):
     def candidates(self, ctx: CurationContext) -> Iterable[Candidate]:
         """Candidate outfits, best first. The domain decides which are valid."""
         ...
+
+
+class OutfitImageGenerator(Protocol):
+    def generate(self, items: Sequence[tuple[ClothingItem, Image]]) -> Image:
+        """Renders the outfit from its items and their photos. Raises `ImageGenerationFailed`."""
+        ...
+
+
+class ImageStore(Protocol):
+    def get(self, key: OutfitKey) -> Image | None: ...
+
+    def put(self, key: OutfitKey, image: Image) -> None: ...
 
 
 class ItemPhotoStore(Protocol):
