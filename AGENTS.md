@@ -25,7 +25,7 @@ Stack decisions so far:
 | Web framework / UI | **not decided yet**, deliberately deferred |
 | Database | **not decided yet**, deliberately deferred |
 
-No source code exists yet. Do not assume the web framework or the database: ask, or record the decision here once it is made. Until then, the domain, application layer and non-web adapters can be built and tested with in-memory fakes.
+The domain and the application layer (use cases and ports) exist, tested with the in-memory fakes in `tests/fakes.py`; no adapter or composition root exists yet. Do not assume the web framework or the database: ask, or record the decision here once it is made. Until then, non-web adapters can be built and tested against the ports.
 
 ## Architecture: hexagonal (ports and adapters)
 
@@ -76,11 +76,11 @@ tests/             fakes.py (in-memory ports), domain/, application/, adapters/
 
 ## Commands
 
-The project has no `pyproject.toml` yet. Once it does (uv project), these are the commands; update this section if they change:
+The project is a uv project (`pyproject.toml`, `uv.lock`, Python 3.12 or newer). Pyright runs in strict mode on `src/`. Update this section if the commands change:
 
 - Install dependencies: `uv sync`
 - Run all tests: `uv run pytest`
 - Run a single test: `uv run pytest tests/path/test_file.py::test_name`
-- Lint / format: `uv run ruff check .` and `uv run ruff format .`
+- Lint / format: `uv run ruff check .` and `uv run ruff format .` (check only: `uv run ruff format --check .`)
 - Type check: `uv run pyright`
 - Run the app: not defined until the web framework is chosen.
