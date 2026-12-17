@@ -1,13 +1,14 @@
 # Architecture
 
-Status: proposed design, before any code. Framework, database, package manager and providers are still open (see `AGENTS.md`); nothing here depends on them.
+Status: design agreed, before any code. The product decisions are in section 7. Framework, database, package manager and providers are still open (see `AGENTS.md`); nothing here depends on them.
 
 ## 1. What the system touches
 
 | System | Direction | Nature | Owner of the state |
 | --- | --- | --- | --- |
 | Clothing collection | read/write | user-maintained, changes rarely | wardrobe repository |
-| Daily suggestions + the user's choice | read/write | one record per day | suggestion repository |
+| Item photos | read/write | one required photo per item, bytes | item photo store |
+| Daily suggestions, re-rolls, what was worn | read/write | one record per day | suggestion repository |
 | Weather | read | external, can fail | none (snapshotted into the suggestion) |
 | Appointments | read | external or manual, can fail | none (snapshotted into the suggestion) |
 | Curation (picking outfits) | compute | rules now, maybe an LLM later | none (pure function of its input) |
@@ -15,7 +16,7 @@ Status: proposed design, before any code. Framework, database, package manager a
 | Generated images | read/write | bytes, reusable across days | image store |
 | Time | read | "today" in the user's time zone | clock |
 
-Triggers: a daily scheduler ("every day there are three outfits") and the web UI (user opens today, picks an outfit, edits the wardrobe).
+Triggers: a daily scheduler ("every day there are three outfits") and the web UI (user opens today, asks for three new outfits, picks an outfit or records another one, edits the wardrobe).
 
 ## 2. Two shapes considered
 
@@ -31,18 +32,19 @@ Problems:
 
 ### Shape B (chosen): a day aggregate, a curator port, images keyed by content
 
-- `DailySuggestion` is the **only** record of what was offered on a day, the context it was curated in, and what the user chose. History is "past `DailySuggestion`s"; there is no separate history store.
+- `DailySuggestion` is the **only** record of what was offered on a day (every round, re-rolls included), the context it was curated in, and what the user wore. History is "past `DailySuggestion`s"; there is no separate history store.
 - Curation sits behind an `OutfitCurator` port that only **proposes ranked candidates**. The domain decides what counts as a valid day (exactly three distinct outfits, built only from active wardrobe items, each complete). A rule-based curator (pure, in the domain) and a future LLM curator (an adapter) plug in the same way, and a candidate that names a missing item is dropped.
 - Images are **content-addressed** by an `OutfitKey` (the outfit's item ids and revisions). The image store owns them; `DailySuggestion` stores no image state. The same outfit on a different day reuses its image, and editing an item changes the key, so a stale image is never shown.
 - Curating a day and rendering its images are **two idempotent use cases**. A failed render leaves that outfit without an image until a retry; the day itself is already saved.
 
-Shape B wins on the three criteria: each piece of state has one owner (suggestions → suggestion repo, images → image store, items → wardrobe repo); each task has one way to do it (one path to create a day, one to render, one to choose); and callers know least (the UI never sees provider URLs, prompts or how curation works).
+Shape B wins on the three criteria: each piece of state has one owner (suggestions → suggestion repo, generated images → image store, item photos → item photo store, items → wardrobe repo); each task has one way to do it (one path to create a day, one to render, one to choose); and callers know least (the UI never sees provider URLs, prompts or how curation works).
 
 ## 3. Domain (`outfit_planner.domain`, standard library only)
 
 ```python
 # wardrobe.py
 ItemId = NewType("ItemId", str)
+PhotoRef = NewType("PhotoRef", str)   # sha256 of the photo bytes; the photo store owns the bytes
 
 class Category(StrEnum):
     TOP = "top"; BOTTOM = "bottom"; ONE_PIECE = "one_piece"
@@ -63,9 +65,10 @@ class ClothingItem:
     waterproof: bool
     dress_codes: frozenset[DressCode]
     description: str              # free text, used by curators and image prompts
+    photo: PhotoRef               # required; the image model's reference for this item
     retired: bool = False         # retire, never delete: history refers to items
 
-    def revise(self, **changes) -> "ClothingItem": ...  # returns revision + 1
+    def revise(self, **changes) -> "ClothingItem": ...  # returns revision + 1, also for a new photo
 ```
 
 ```python
@@ -82,7 +85,7 @@ class Outfit:
 
 @dataclass(frozen=True)
 class OutfitKey:                  # content address for the outfit's image
-    value: str                    # sha256 over sorted (item_id, revision)
+    value: str                    # sha256 over sorted (item_id, revision); a new photo bumps the revision
 
     @staticmethod
     def of(items: Sequence[ClothingItem]) -> "OutfitKey": ...
@@ -117,23 +120,43 @@ class CurationContext:
 
 ```python
 # suggestion.py
+Round = tuple[Outfit, Outfit, Outfit]
+
 @dataclass(frozen=True)
 class DailySuggestion:
     day: date
-    outfits: tuple[Outfit, Outfit, Outfit]
-    weather: DailyWeather | None                # the context it was curated in,
-    appointments: tuple[Appointment, ...] | None  # kept so taste can be learned per context
-    chosen: int | None = None                   # index into outfits
+    rounds: tuple[Round, ...]                   # oldest first; the last is what the user sees
+    weather: DailyWeather | None                # the context it was curated in, reused by re-rolls
+    appointments: tuple[Appointment, ...] | None  # and kept so taste can be learned per context
+    worn: Outfit | None = None                  # the one fact of what the user wore that day
 
     @staticmethod
-    def from_candidates(ctx: CurationContext, candidates: Iterable[Sequence[ItemId]]) -> "DailySuggestion":
-        """Takes the first three candidates that resolve to items in ctx.wardrobe,
-        compose into a valid Outfit and are distinct. Raises NotEnoughOutfits otherwise."""
+    def start(ctx: CurationContext, candidates: Iterable[Sequence[ItemId]]) -> "DailySuggestion":
+        """First round: the first three candidates that resolve to items in
+        ctx.wardrobe, compose into a valid Outfit and are distinct.
+        Raises NotEnoughOutfits otherwise."""
 
-    def choose(self, index: int) -> "DailySuggestion": ...   # may be changed during the day
+    def reroll(self, ctx: CurationContext, candidates: Iterable[Sequence[ItemId]]) -> "DailySuggestion":
+        """Appends a new round picked the same way, skipping every outfit already
+        offered today. Raises AlreadyWorn if worn is set, NotEnoughOutfits if the
+        wardrobe has no three new outfits left."""
+
+    def choose(self, index: int) -> "DailySuggestion":
+        """worn = current[index]. May be changed during the day."""
+
+    def wear(self, outfit: Outfit) -> "DailySuggestion":
+        """worn = outfit, for an outfit that was not suggested. Validity is checked
+        by Outfit.compose before this is called. May be changed during the day."""
+
     @property
-    def chosen_outfit(self) -> Outfit | None: ...
+    def current(self) -> Round: ...             # rounds[-1]
+    @property
+    def chosen_index(self) -> int | None: ...   # index of worn in current, if it is there
+    @property
+    def rejected(self) -> frozenset[Outfit]: ...  # every offered outfit except worn
 ```
+
+`worn` is the only state for "what the user wore": choosing a suggestion and recording another outfit both set it, and `chosen_index` is derived. Re-rolls never delete a round, so rejected outfits stay in the record as a taste signal.
 
 ```python
 # curation.py: default curator; satisfies the OutfitCurator port structurally
@@ -143,9 +166,10 @@ class RuleBasedCurator:
         - weather fit: warmth vs. temperature, waterproof/outerwear vs. rain;
         - occasion fit: every item covers the strictest dress code of the day
           (appointments without one are classified by keyword);
-        - taste: similarity to recently chosen outfits, penalty for offered-but-not-chosen;
+        - taste: similarity to recently worn outfits, penalty for outfits in `rejected`;
         - variety: penalty for items worn in the last few days, none for an outfit worn yesterday.
-        Yields candidates best first; DailySuggestion picks the three it keeps."""
+        Yields candidates best first; DailySuggestion picks the three it keeps
+        (and, on a re-roll, skips outfits already offered today)."""
 ```
 
 ## 4. Application (`outfit_planner.application`)
@@ -173,16 +197,28 @@ class OutfitCurator(Protocol):
     def propose(self, ctx: CurationContext) -> Iterable[Sequence[ItemId]]: ...
 
 @dataclass(frozen=True)
-class GeneratedImage:
+class ImageData:                                # used for item photos and generated images
     data: bytes
     media_type: str
 
-class OutfitImageGenerator(Protocol):
-    def render(self, items: Sequence[ClothingItem]) -> GeneratedImage: ...  # prompt-building lives in the adapter
+@dataclass(frozen=True)
+class ItemReference:
+    item: ClothingItem
+    photo: ImageData
 
-class ImageStore(Protocol):
-    def get(self, key: OutfitKey) -> GeneratedImage | None: ...
-    def put(self, key: OutfitKey, image: GeneratedImage) -> None: ...
+class OutfitImageGenerator(Protocol):
+    def render(self, references: Sequence[ItemReference]) -> ImageData: ...
+    # The adapter builds the prompt from the items' descriptions and passes their
+    # photos to the model as reference images, so it needs a model that accepts
+    # several reference images.
+
+class ImageStore(Protocol):                     # generated outfit images
+    def get(self, key: OutfitKey) -> ImageData | None: ...
+    def put(self, key: OutfitKey, image: ImageData) -> None: ...
+
+class ItemPhotoStore(Protocol):                 # content-addressed: the ref is the sha256 of the bytes
+    def get(self, ref: PhotoRef) -> ImageData: ...
+    def put(self, photo: ImageData) -> PhotoRef: ...
 
 class Clock(Protocol):
     def today(self) -> date: ...                               # in the user's time zone
@@ -194,29 +230,32 @@ Use cases (one class each, dependencies passed to `__init__`):
 
 | Use case | Signature | Behaviour |
 | --- | --- | --- |
-| `CurateDay` | `(day: date) -> DailySuggestion` | Idempotent. Returns the saved day if there is one. Otherwise builds the `CurationContext` (weather or appointments become `None` when their source is unavailable), calls the curator, `DailySuggestion.from_candidates`, saves. |
-| `RenderDayImages` | `(day: date) -> None` | Idempotent. For each outfit of the day whose `OutfitKey` has no image in the store, renders and stores it. A failed render is logged and left for the next run. |
+| `CurateDay` | `(day: date) -> DailySuggestion` | Idempotent. Returns the saved day if there is one. Otherwise builds the `CurationContext` (weather or appointments become `None` when their source is unavailable), calls the curator, `DailySuggestion.start`, saves. |
+| `RerollDay` | `(day: date) -> DailySuggestion` | Loads the day, builds the context from its saved weather and appointments (no new fetch, so all rounds share one context) plus the current wardrobe and history, calls the curator, `reroll`, saves. |
+| `RenderDayImages` | `(day: date) -> None` | Idempotent. For each outfit of the current round whose `OutfitKey` has no image in the store, loads the items' photos, renders and stores the image. A failed render is logged and left for the next run. |
 | `ChooseOutfit` | `(day: date, index: int) -> DailySuggestion` | Loads, `choose`, saves. |
-| `AddItem` / `ReviseItem` / `RetireItem` | wardrobe edits | Thin; validation lives in `ClothingItem`. |
-| `GetOutfitImage` | `(key: OutfitKey) -> GeneratedImage \| None` | For the UI to show an image or a placeholder. |
+| `RecordWornOutfit` | `(day: date, item_ids: Sequence[ItemId]) -> DailySuggestion` | Loads the items, `Outfit.compose` (retired items allowed here: it records the past), `wear`, saves. No image is rendered for it. |
+| `AddItem` / `ReviseItem` / `RetireItem` | wardrobe edits | `AddItem` takes the item fields and a photo, which is required; `ReviseItem` may take a new photo. Each stores the photo first, then saves the item with its `PhotoRef` (an orphaned photo after a failure is harmless). |
+| `GetOutfitImage` | `(key: OutfitKey) -> ImageData \| None` | For the UI to show an image or a placeholder. |
 
-The view the UI needs for a day (outfits with their items and `OutfitKey`s, chosen index, weather, appointments) is assembled by `CurateDay`'s caller from the suggestion plus `WardrobeRepository.get_many`. If that becomes repetitive, add a read-only `GetDayView` use case rather than putting the joining in the routes.
+The view the UI needs for a day (current outfits with their items and `OutfitKey`s, chosen index or other worn outfit, weather, appointments) is assembled by `CurateDay`'s caller from the suggestion plus `WardrobeRepository.get_many`. If that becomes repetitive, add a read-only `GetDayView` use case rather than putting the joining in the routes.
 
 ## 5. Adapters and composition root
 
 ```
 src/outfit_planner/
   domain/            wardrobe.py outfit.py context.py suggestion.py curation.py errors.py
-  application/       ports.py curate_day.py render_day_images.py choose_outfit.py wardrobe.py
+  application/       ports.py curate_day.py reroll_day.py render_day_images.py wear.py wardrobe.py
   adapters/
     inbound/
-      web/           routes: today, choose, wardrobe CRUD, image by key
+      web/           routes: today, re-roll, choose, record worn outfit, wardrobe CRUD with photo upload, image and photo by key
       scheduler/     daily job: CurateDay(today) then RenderDayImages(today)
     outbound/
       persistence/   WardrobeRepository, SuggestionRepository (DB rows <-> domain)
       weather/       a WeatherProvider for the chosen API
       calendar/      an AppointmentSource (calendar API, or manual entry stored in the DB)
-      imaging/       OutfitImageGenerator for FLUX (prompt template, API client); ImageStore (filesystem/object storage)
+      imaging/       OutfitImageGenerator for a FLUX model with reference images (prompt template, API client)
+      storage/       ImageStore and ItemPhotoStore (filesystem or object storage)
       curation/      later: an LLM-backed OutfitCurator
   bootstrap.py       composition root: reads config, builds adapters, wires use cases
 tests/
@@ -227,26 +266,28 @@ tests/
 Flows:
 - **Daily job** (shortly before the user's morning, in their time zone): `CurateDay(today)`, then `RenderDayImages(today)`.
 - **User opens today**: the route calls `CurateDay(today)`, which is a fast read on a normal day and curates if the job did not run. It returns the day immediately and starts `RenderDayImages(today)` in the background if images are missing. Images are fetched by `OutfitKey`; the UI shows a placeholder until one exists.
-- **User picks an outfit**: `ChooseOutfit(today, i)`. Tomorrow's `CurateDay` sees it through `SuggestionRepository.recent`.
+- **User wants three new outfits**: `RerollDay(today)`, then `RenderDayImages(today)` in the background. Refused once something is worn.
+- **User picks an outfit**: `ChooseOutfit(today, i)`. **User wore something else**: `RecordWornOutfit(today, item_ids)`. Either way, tomorrow's `CurateDay` sees `worn` and `rejected` through `SuggestionRepository.recent`.
 
 ## 6. Invariants and where they are enforced
 
 | Invariant | Enforced by |
 | --- | --- |
-| A day has exactly three distinct, valid outfits | `DailySuggestion.from_candidates` |
-| Outfits use only active items in the collection | `from_candidates` resolves candidate ids against `ctx.wardrobe` |
+| Each round has exactly three distinct, valid outfits | `DailySuggestion.start` / `reroll` |
+| A re-roll offers no outfit already offered that day | `DailySuggestion.reroll` |
+| No re-roll after something is worn | `DailySuggestion.reroll` |
+| At most one worn outfit per day | `DailySuggestion.worn` is the single field |
+| Suggested outfits use only active items in the collection | `start` / `reroll` resolve candidate ids against `ctx.wardrobe` |
+| Every item has a photo | `ClothingItem.photo` is required; `AddItem` needs one |
 | An outfit is wearable (top+bottom or one-piece, shoes, ≤1 outerwear) | `Outfit.compose` |
 | One suggestion per day | `SuggestionRepository.save` upserts by day; `CurateDay` returns the existing one |
-| An image matches the items it shows | `OutfitKey` includes item revisions |
+| An image matches the items (and photos) it shows | `OutfitKey` includes item revisions; a new photo bumps the revision |
 | History stays readable after an item is removed | items are retired, never deleted |
 
 ## 7. Decisions
 
 - **Single user** (decided 2026-12-17). There is no `UserId` in the domain, the ports or the stored data. The user's location and time zone are app configuration. Supporting several users later would mean adding a `UserId` to every port and to `DailySuggestion`, plus a data migration.
 - **Rule-based curation first** (decided 2026-12-17). `RuleBasedCurator` in the domain is the only curator for now. An LLM curator may come later as an adapter in `adapters/outbound/curation/`, implementing the same `OutfitCurator` port, with no change to the use cases.
-
-## 8. Open questions (defaults in use until decided)
-
-1. **Re-roll.** No way to ask for three new outfits yet. If wanted: a `RecurateDay` use case that replaces an unchosen day, and possibly keeps the rejected outfits as a negative taste signal.
-2. **Wearing something not suggested.** Not recorded. If wanted, `DailySuggestion` gets an optional `worn: Outfit` that overrides `chosen` for taste.
-3. **Item photos as image-model input.** `ClothingItem` has no photo yet. Models that take reference images (e.g. FLUX Kontext) would need a photo ref on the item and an `ItemPhotoStore` port.
+- **Re-roll, keeping rejected outfits** (decided 2026-12-17). The user can ask for three new outfits until something is worn that day. Each re-roll adds a round; earlier rounds are kept and count against those outfits when learning taste.
+- **Record outfits worn outside the suggestions** (decided 2026-12-17). The user can record any valid outfit from the wardrobe as what they wore. It replaces the chosen suggestion as the day's taste and variety signal.
+- **Item photos are required** (decided 2026-12-17). Every item has a photo, and the image adapter passes the photos to the model as reference images, so the generated outfit looks like the user's own clothes. This rules out text-only image models for the generator adapter.

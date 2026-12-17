@@ -39,13 +39,14 @@ Curation (choosing three outfits from the wardrobe given history, weather, and a
 | Concern | Port (outbound) | Example adapters |
 | --- | --- | --- |
 | Clothing collection | wardrobe repository | database, in-memory fake |
+| Item photos (required, one per item) | item photo store | filesystem/object storage |
 | Daily suggestions, choices (= history) | suggestion repository | database, in-memory fake |
 | Weather | weather provider | a weather API |
 | Appointments | calendar / appointment source | a calendar API, manual entry |
 | Curation | outfit curator | rule-based (in the domain), later an LLM |
 | Outfit images | outfit image generator, image store | FLUX or another image model; filesystem/object storage |
 
-Past chosen outfits are not a separate store: each day's `DailySuggestion` records the three offered outfits, the weather and appointments they were curated for, and the user's choice, and history is the past suggestions. The domain enforces the rules for a valid day (three distinct, complete outfits from active wardrobe items); a curator only proposes ranked candidates. Images are keyed by the outfit's content, so an outfit seen again reuses its image.
+Past outfits are not a separate store: each day's `DailySuggestion` records every round of three offered outfits (the user can re-roll until something is worn; rejected rounds are kept as a taste signal), the weather and appointments they were curated for, and what the user wore (a suggestion or any other outfit from the wardrobe). History is the past suggestions. The domain enforces the rules for a valid day (three distinct, complete outfits from active wardrobe items); a curator only proposes ranked candidates. Every clothing item has a required photo, which the image generator gets as a reference image. Images are keyed by the outfit's content, so an outfit seen again reuses its image.
 
 The web UI/API and a daily scheduler are inbound adapters that call use cases such as `CurateDay`, `RenderDayImages` and `ChooseOutfit`. The full design (types, port signatures, use cases, invariants, open questions) is in `docs/architecture.md`; change it there when the design changes. Keep provider-specific details (API clients, prompt formats for the image model, response schemas) inside the adapters.
 
