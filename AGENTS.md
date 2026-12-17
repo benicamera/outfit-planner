@@ -12,7 +12,20 @@ Instructions for AI coding agents working in this repository. `CLAUDE.md` import
 
 Each curated outfit is **visualized with an image-generation model** (e.g. FLUX). The outfit the user picks is recorded and feeds future curation.
 
-The repository is at the very start: no source code, dependencies, or tooling exist yet. The web framework, package manager, database, test runner, weather/calendar sources, image-generation provider, and the curation approach itself (rules, scoring, an LLM, …) have not been chosen. Do not assume them; ask, or record the decision here once it is made.
+The app is **single-user**: no user ids in the domain, ports or data; the user's location and time zone are configuration. Curation is **rule-based** (a pure `RuleBasedCurator` in the domain); an LLM curator may be added later as an adapter behind the same port.
+
+Stack decisions so far:
+
+| Concern | Choice |
+| --- | --- |
+| Tooling | uv (Python, dependencies, lockfile), pytest, ruff (lint + format), pyright |
+| Weather | Open-Meteo (no API key) |
+| Appointments | a private ICS feed URL (works for Google, Outlook, iCloud) |
+| Outfit images | Black Forest Labs API, FLUX.2 [pro], with the item photos as reference images |
+| Web framework / UI | **not decided yet**, deliberately deferred |
+| Database | **not decided yet**, deliberately deferred |
+
+No source code exists yet. Do not assume the web framework or the database: ask, or record the decision here once it is made. Until then, the domain, application layer and non-web adapters can be built and tested with in-memory fakes.
 
 ## Architecture: hexagonal (ports and adapters)
 
@@ -37,17 +50,37 @@ Curation (choosing three outfits from the wardrobe given history, weather, and a
 | Concern | Port (outbound) | Example adapters |
 | --- | --- | --- |
 | Clothing collection | wardrobe repository | database, in-memory fake |
-| Past chosen outfits | outfit history repository | database, in-memory fake |
+| Item photos (required, one per item) | item photo store | filesystem/object storage |
+| Daily suggestions, choices (= history) | suggestion repository | database, in-memory fake |
 | Weather | weather provider | a weather API |
 | Appointments | calendar / appointment source | a calendar API, manual entry |
-| Outfit images | outfit image generator | FLUX or another image model |
+| Curation | outfit curator | rule-based (in the domain), later an LLM |
+| Outfit images | outfit image generator, image store | FLUX or another image model; filesystem/object storage |
 
-The web UI/API is an inbound adapter that calls use cases such as "get today's outfits" and "choose an outfit". These names are illustrative; the actual ports and use cases are defined when the code is written. Keep provider-specific details (API clients, prompt formats for the image model, response schemas) inside the adapters.
+Past outfits are not a separate store: each day's `DailySuggestion` records every round of three offered outfits (the user can re-roll until something is worn; rejected rounds are kept as a taste signal), the weather and appointments they were curated for, and what the user wore (a suggestion or any other outfit from the wardrobe). History is the past suggestions. The domain enforces the rules for a valid day (three distinct, complete outfits from active wardrobe items); a curator only proposes ranked candidates. Every clothing item has a required photo, which the image generator gets as a reference image. Images are keyed by the outfit's content, so an outfit seen again reuses its image.
+
+The web UI/API and a daily scheduler are inbound adapters that call use cases such as `CurateDay`, `RenderDayImages` and `ChooseOutfit`. The full design (types, port signatures, use cases, invariants, open questions) is in `docs/architecture.md`; change it there when the design changes. Keep provider-specific details (API clients, prompt formats for the image model, response schemas) inside the adapters.
 
 ### Package layout
 
-The concrete package layout is not fixed yet. When creating the first code, establish it (for example `domain/`, `application/`, `adapters/inbound/`, `adapters/outbound/`) and document the chosen layout here.
+```
+src/outfit_planner/
+  domain/          entities, value objects, rule-based curator (stdlib only)
+  application/     ports.py (typing.Protocol) and one module per use case
+  adapters/
+    inbound/       web/, scheduler/
+    outbound/      persistence/, weather/, calendar/, imaging/, curation/
+  bootstrap.py     composition root
+tests/             fakes.py (in-memory ports), domain/, application/, adapters/
+```
 
 ## Commands
 
-None yet. When tooling is added, record here how to install dependencies, run the app, run all tests, run a single test, and lint/format.
+The project has no `pyproject.toml` yet. Once it does (uv project), these are the commands; update this section if they change:
+
+- Install dependencies: `uv sync`
+- Run all tests: `uv run pytest`
+- Run a single test: `uv run pytest tests/path/test_file.py::test_name`
+- Lint / format: `uv run ruff check .` and `uv run ruff format .`
+- Type check: `uv run pyright`
+- Run the app: not defined until the web framework is chosen.
