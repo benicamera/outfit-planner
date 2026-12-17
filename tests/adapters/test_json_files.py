@@ -147,6 +147,20 @@ def test_history_holds_the_earlier_days_oldest_first(tmp_path: Path) -> None:
     assert [day.day for day in history] == expected
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["2026-12-16.backup.json", "._2026-12-16.json", "2026-12-16 (copy).json", "notes.json"],
+)
+def test_files_not_named_by_a_date_are_not_history(tmp_path: Path, name: str) -> None:
+    suggestions = JsonSuggestions(tmp_path)
+    suggestions.save(_on(a_day(), -1))
+    (tmp_path / name).write_text("not a day", encoding="utf-8")
+
+    history = suggestions.history_before(DAY)
+
+    assert [day.day for day in history] == [DAY - timedelta(days=1)]
+
+
 def test_an_unsaved_day_is_none_and_no_folder_is_no_history(tmp_path: Path) -> None:
     suggestions = JsonSuggestions(tmp_path / "days")
 

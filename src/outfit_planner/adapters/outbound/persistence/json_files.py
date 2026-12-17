@@ -8,6 +8,7 @@ times in ISO 8601. Every write replaces a whole file at once.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Collection
 from datetime import date, datetime
 from pathlib import Path
@@ -27,6 +28,8 @@ from outfit_planner.domain.wardrobe import (
     PhotoRef,
     WashCycle,
 )
+
+DAY_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.json")
 
 
 class CorruptStore(Exception):
@@ -67,12 +70,23 @@ class JsonSuggestions:
         return _read_day(self.directory / f"{day.isoformat()}.json")
 
     def history_before(self, day: date) -> list[DailySuggestion]:
-        stored = (_read_day(path) for path in self.directory.glob("*.json"))
-        past = [each for each in stored if each is not None and each.day < day]
-        return sorted(past, key=lambda each: each.day)
+        """Reads only files named by a date, so a backup or a copy in the folder is ignored."""
+        days = sorted(d for d in map(_day_of, self.directory.glob("*.json")) if d and d < day)
+        stored = (self.get(each) for each in days)
+        return [each for each in stored if each is not None]
 
     def save(self, suggestion: DailySuggestion) -> None:
         _write(self.directory / f"{suggestion.day.isoformat()}.json", _encode_day(suggestion))
+
+
+def _day_of(path: Path) -> date | None:
+    """The date a day file is named by, or None for any other file."""
+    if not DAY_FILE.fullmatch(path.name):
+        return None
+    try:
+        return date.fromisoformat(path.stem)
+    except ValueError:
+        return None
 
 
 def _read_day(path: Path) -> DailySuggestion | None:
