@@ -165,6 +165,34 @@ def test_by_default_every_image_is_set_in_the_neutral_scene(bfl: FakeBfl) -> Non
     assert f"stands {DEFAULT_SCENES['none']}, facing" in prompt
 
 
+def test_the_default_template_gives_the_full_prompt() -> None:
+    references = assign_references([described("dress", Category.ONE_PIECE)], first=2)
+
+    assert build_prompt(references, "in a studio", with_person=True) == (
+        "A full-body fashion photo. The person from image 1 stands in a studio, facing the "
+        "camera, head to toe in frame, wearing exactly these clothes and nothing else that is "
+        "visible:\n"
+        "- one-piece: dress, exactly as shown in image 2\n"
+        "Keep the face, hair and body of the person from image 1. Reproduce each referenced "
+        "garment faithfully: same colour, pattern, cut, material and details as in its image. "
+        "Show no other garments, no logos or text, and no mannequin or hanger."
+    )
+
+
+def test_a_prompt_template_from_the_settings_replaces_the_default(bfl: FakeBfl) -> None:
+    template = "Editorial shot {{film}}: {wearer} {scene}.\n{items}\n{keep_person}No text."
+
+    render(generator(bfl, prompt_template=template), outfit(), person=photo("me"))
+
+    assert bfl.submitted[0]["prompt"] == (
+        f"Editorial shot {{film}}: The person from image 1 {DEFAULT_SCENES['none']}.\n"
+        "- top: grey sweater, exactly as shown in image 2\n"
+        "- bottom: blue jeans, exactly as shown in image 3\n"
+        "- shoes: white sneakers, exactly as shown in image 4\n"
+        "Keep the face, hair and body of the person from image 1. No text."
+    )
+
+
 def test_the_model_and_size_come_from_the_settings(bfl: FakeBfl) -> None:
     render(generator(bfl, model="flux-2-max", width=1024, height=1024), outfit())
 
@@ -391,6 +419,15 @@ def test_the_users_photo_takes_a_reference_slot_from_the_items() -> None:
         {"safety_tolerance": -1},
         {"reference_max_pixels": 100},
         {"scenes": {"party": "on a dance floor"}},
+        {"prompt_template": "A photo {wearer} {scene}"},
+        {"prompt_template": "{items} {colour}"},
+        {"prompt_template": "{items} {}"},
+        {"prompt_template": "{items} {scene!r}"},
+        {"prompt_template": "{items} {scene:>40}"},
+        {"prompt_template": "{items} {scene.upper}"},
+        {"prompt_template": "{items} {scene[0]}"},
+        {"prompt_template": "{items} {scene"},
+        {"prompt_template": "{items} }"},
     ],
 )
 def test_impossible_settings_are_refused(options: dict[str, object]) -> None:

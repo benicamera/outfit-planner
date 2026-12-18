@@ -102,6 +102,10 @@ def test_whole_numbers_are_accepted_for_weights() -> None:
         {"imaging": {"scenes": {"party": "on a dance floor"}}},
         {"imaging": {"scenes": []}},
         {"imaging": {"scene_from_appointments": "yes"}},
+        {"imaging": {"prompt_template": 1}},
+        {"imaging": {"prompt_template": ["{items}", 2]}},
+        {"imaging": {"prompt_template": "no items here"}},
+        {"imaging": {"prompt_template": "{items} {colour}"}},
     ],
 )
 def test_a_wrong_file_is_rejected(raw: object) -> None:
@@ -169,4 +173,21 @@ def test_saved_imaging_settings_load_back_equal(tmp_path: Path) -> None:
 
     save_settings(path, settings)
 
+    assert load_settings(path) == settings
+
+
+def test_a_prompt_template_may_be_a_list_of_lines() -> None:
+    raw = {"imaging": {"prompt_template": ["A photo {scene}:", "{items}"]}}
+
+    assert parse_settings(raw).imaging.prompt_template == "A photo {scene}:\n{items}"
+
+
+def test_the_prompt_template_is_saved_as_lines_and_loads_back_equal(tmp_path: Path) -> None:
+    settings = Settings(imaging=BflSettings(prompt_template="A photo {scene}:\n{items}"))
+    path = tmp_path / "settings.json"
+
+    save_settings(path, settings)
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["imaging"]["prompt_template"] == ["A photo {scene}:", "{items}"]
     assert load_settings(path) == settings
