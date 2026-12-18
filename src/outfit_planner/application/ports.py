@@ -3,12 +3,12 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Protocol
+from typing import NewType, Protocol
 
 from outfit_planner.domain.context import Appointment, CurationContext, DailyWeather
 from outfit_planner.domain.outfit import OutfitKey
 from outfit_planner.domain.suggestion import Candidate, DailySuggestion
-from outfit_planner.domain.wardrobe import ClothingItem, ItemId, PhotoRef
+from outfit_planner.domain.wardrobe import ClothingItem, DressCode, ItemId, PhotoRef
 
 
 @dataclass(frozen=True)
@@ -67,10 +67,41 @@ class OutfitCurator(Protocol):
         ...
 
 
+RenderJob = NewType("RenderJob", str)
+"""A started image render, as the generator names it. Opaque outside the generator."""
+
+
 class OutfitImageGenerator(Protocol):
-    def generate(self, items: Sequence[tuple[ClothingItem, Image]]) -> Image:
-        """Renders the outfit from its items and their photos. Raises `ImageGenerationFailed`."""
+    """Renders an outfit in two steps, so nothing waits while the model works: `start`
+    submits and returns at once, and `check` asks once whether the image is ready."""
+
+    def start(
+        self,
+        items: Sequence[tuple[ClothingItem, Image]],
+        occasion: DressCode | None = None,
+        person: Image | None = None,
+    ) -> RenderJob:
+        """Starts rendering the outfit from its items and their photos, worn by the person in
+        `person` when there is a photo of them, in a scene that suits `occasion` (the dress
+        code the day's appointments ask for; `None` when there are none). Raises
+        `ImageGenerationFailed`."""
         ...
+
+    def check(self, job: RenderJob) -> Image | None:
+        """The image once it is ready, None while it is still being rendered. Raises
+        `ImageGenerationFailed` when the job ended without an image, so it must be started
+        again."""
+        ...
+
+
+class RenderJobs(Protocol):
+    """The renders that were started and not yet collected, by the key of their image."""
+
+    def pending(self) -> dict[OutfitKey, RenderJob]: ...
+
+    def put(self, key: OutfitKey, job: RenderJob) -> None: ...
+
+    def remove(self, key: OutfitKey) -> None: ...
 
 
 class ImageStore(Protocol):
@@ -85,6 +116,18 @@ class ItemPhotoStore(Protocol):
         ...
 
     def get(self, ref: PhotoRef) -> Image: ...
+
+
+class UserPhotoStore(Protocol):
+    """The one photo of the user, which outfit images show wearing the outfit."""
+
+    def get(self) -> tuple[PhotoRef, Image] | None:
+        """The photo and the hash of its bytes, or None when the user has set none."""
+        ...
+
+    def put(self, photo: Image) -> PhotoRef:
+        """Replaces the photo and returns the hash of its bytes."""
+        ...
 
 
 class Clock(Protocol):

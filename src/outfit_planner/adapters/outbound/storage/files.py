@@ -17,6 +17,7 @@ else:
     import fcntl
 
 from outfit_planner.application.ports import Image
+from outfit_planner.domain.outfit import OutfitKey
 from outfit_planner.domain.wardrobe import PhotoRef
 
 UNKNOWN_MEDIA_TYPE = "application/octet-stream"
@@ -73,3 +74,49 @@ class FilePhotoStore:
             raise FileNotFoundError(f"no photo {ref} in {self.directory}")
         media_type, _ = mimetypes.guess_type(found[0].name)
         return Image(found[0].read_bytes(), media_type or UNKNOWN_MEDIA_TYPE)
+
+
+class FileUserPhoto:
+    """Satisfies `UserPhotoStore`. The folder holds the one photo as `<sha256>.<ext>`;
+    setting a new photo removes the old one after the new one is in place."""
+
+    def __init__(self, directory: Path) -> None:
+        self.photos = FilePhotoStore(directory)
+
+    def get(self) -> tuple[PhotoRef, Image] | None:
+        found = sorted(self.photos.directory.glob("[!.]*.*"))
+        if not found:
+            return None
+        ref = PhotoRef(found[0].name.split(".")[0])
+        return ref, self.photos.get(ref)
+
+    def put(self, photo: Image) -> PhotoRef:
+        ref = self.photos.put(photo)
+        for old in self.photos.directory.glob("[!.]*.*"):
+            if old.name.split(".")[0] != ref:
+                old.unlink()
+        return ref
+
+
+class FileImageStore:
+    """Satisfies `ImageStore`. Each generated image is `<outfit key>.<ext>`, the extension
+    from its media type, so the media type comes back from the name."""
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+
+    def get(self, key: OutfitKey) -> Image | None:
+        found = sorted(self.directory.glob(f"{key}.*"))
+        if not found:
+            return None
+        media_type, _ = mimetypes.guess_type(found[0].name)
+        return Image(found[0].read_bytes(), media_type or UNKNOWN_MEDIA_TYPE)
+
+    def put(self, key: OutfitKey, image: Image) -> None:
+        extension = mimetypes.guess_extension(image.media_type) or ".bin"
+        write_atomically(self.directory / f"{key}{extension}", image.data)
+
+    def path(self, key: OutfitKey) -> Path | None:
+        """Where the image is on disk, for a command line to show."""
+        found = sorted(self.directory.glob(f"{key}.*"))
+        return found[0] if found else None

@@ -1,8 +1,13 @@
 import hashlib
 from pathlib import Path
 
-from outfit_planner.adapters.outbound.storage.files import FilePhotoStore
+from outfit_planner.adapters.outbound.storage.files import (
+    FileImageStore,
+    FilePhotoStore,
+    FileUserPhoto,
+)
 from outfit_planner.application.ports import Image
+from outfit_planner.domain.outfit import OutfitKey
 
 PNG = Image(b"\x89PNG\r\n\x1a\nfront", "image/png")
 
@@ -29,3 +34,47 @@ def test_a_photo_of_an_unknown_type_comes_back_as_bytes(tmp_path: Path) -> None:
     ref = store.put(Image(b"raw", "application/x-unknown"))
 
     assert store.get(ref) == Image(b"raw", "application/octet-stream")
+
+
+JPEG = Image(b"\xff\xd8\xffme", "image/jpeg")
+
+
+def test_there_is_no_user_photo_until_one_is_set(tmp_path: Path) -> None:
+    assert FileUserPhoto(tmp_path / "user").get() is None
+
+
+def test_a_new_user_photo_replaces_the_old_one(tmp_path: Path) -> None:
+    store = FileUserPhoto(tmp_path / "user")
+    store.put(PNG)
+
+    ref = store.put(JPEG)
+
+    assert FileUserPhoto(tmp_path / "user").get() == (ref, JPEG)
+    assert ref == hashlib.sha256(JPEG.data).hexdigest()
+    assert len(list((tmp_path / "user").iterdir())) == 1
+
+
+def test_setting_the_same_user_photo_again_keeps_it(tmp_path: Path) -> None:
+    store = FileUserPhoto(tmp_path)
+
+    first, second = store.put(PNG), store.put(PNG)
+
+    assert first == second
+    assert store.get() == (first, PNG)
+
+
+def test_a_generated_image_reads_back_with_its_media_type(tmp_path: Path) -> None:
+    store = FileImageStore(tmp_path / "images")
+    key = OutfitKey("abc123")
+
+    store.put(key, PNG)
+
+    assert store.get(key) == PNG
+    assert store.path(key) == tmp_path / "images" / "abc123.png"
+
+
+def test_an_image_not_yet_generated_is_none(tmp_path: Path) -> None:
+    store = FileImageStore(tmp_path / "images")
+
+    assert store.get(OutfitKey("abc123")) is None
+    assert store.path(OutfitKey("abc123")) is None

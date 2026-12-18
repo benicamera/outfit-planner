@@ -1,0 +1,447 @@
+"""Outfit images from the Black Forest Labs API (https://api.bfl.ai), FLUX.2 [pro] by default.
+
+The API is asynchronous: a POST to the model's endpoint answers `{"id", "polling_url"}`, the
+polling URL answers `{"status": "Pending"}` until it answers `{"status": "Ready", "result":
+{"sample": <url>}}`, and the sample URL is a signed link that expires after about ten minutes.
+The adapter never waits for it: `start` submits and returns the polling URL as an opaque job
+token, and `check` asks once and downloads the image when it is ready. A scheduler calls
+`check` again later, so no process sleeps while BFL works.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import http.client
+import json
+import logging
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import IO, cast
+
+from outfit_planner.adapters.outbound.imaging.shrink import shrink
+from outfit_planner.application.ports import Image, ImageGenerationFailed, RenderJob
+from outfit_planner.domain.errors import InvalidSettings
+from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode
+
+logger = logging.getLogger(__name__)
+
+MAX_INPUT_IMAGES = 8
+"""FLUX.2 [pro] takes `input_image` and `input_image_2` to `input_image_8`."""
+MAX_PIXELS = 4 * 1024 * 1024
+MAX_JSON_BYTES = 1024 * 1024
+MAX_IMAGE_BYTES = 32 * 1024 * 1024
+"""A 4 MP PNG is at most about 16 MB, so anything bigger is not the image."""
+MAX_SAFETY_TOLERANCE = 5
+"""The API takes 0 (strictest) to 6, but 6 only with an approved moderation policy."""
+LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+"""The only hosts the API key may go to over plain HTTP: a local stand-in for the API."""
+
+READY = "Ready"
+RUNNING = frozenset({"Pending", "Reasoning", "Generating"})
+"""Statuses of a task still at work, per the API's `StatusResponse` schema."""
+FAILED = frozenset(
+    {
+        "Error",
+        "Request Moderated",
+        "Content Moderated",
+        "Task not found",
+        "No Card Generated",
+        "Failed",
+    }
+)
+"""Statuses that end a task without an image: the API's `StatusResponse` schema, plus
+`Failed`, which BFL's own polling examples check for. Any status in neither set is polled
+again until the deadline, so a new intermediate status does not fail a running render."""
+
+MEDIA_TYPES = {"jpeg": "image/jpeg", "png": "image/png"}
+
+# Shown first in the prompt and given first a reference slot; accessories come last, so they
+# are the photos left out when an outfit has more items than the model takes references.
+ORDER = (
+    Category.ONE_PIECE,
+    Category.TOP,
+    Category.BOTTOM,
+    Category.OUTERWEAR,
+    Category.SHOES,
+    Category.ACCESSORY,
+)
+
+
+NO_APPOINTMENTS = "none"
+"""The key of `BflSettings.scenes` for a day without appointments."""
+
+DEFAULT_SCENES: Mapping[str, str] = {
+    NO_APPOINTMENTS: "in a bright, neutral photo studio",
+    DressCode.SPORT.name.lower(): "outdoors in a park, ready for a workout",
+    DressCode.CASUAL.name.lower(): "on a relaxed city street",
+    DressCode.SMART_CASUAL.name.lower(): "in a stylish café",
+    DressCode.BUSINESS.name.lower(): "in a modern office",
+    DressCode.FORMAL.name.lower(): "at an elegant evening reception",
+}
+"""Where the image is set: one scene per dress code the day's appointments ask for."""
+
+
+@dataclass(frozen=True)
+class BflSettings:
+    """Everything about the BFL adapter that the settings file may change. The API key is
+    a secret, so it is not here: the composition root takes it from the environment."""
+
+    endpoint: str = "https://api.bfl.ai"
+    model: str = "flux-2-pro"
+    max_references: int = MAX_INPUT_IMAGES
+    width: int = 768
+    height: int = 1024
+    output_format: str = "jpeg"
+    prompt_upsampling: bool = False
+    safety_tolerance: int = 2
+    reference_max_pixels: int = 1024 * 1024
+    """Each reference photo is shrunk to this many pixels: BFL bills input megapixels."""
+    request_timeout_s: float = 30
+    scene_from_appointments: bool = False
+    """Opt-in: set each image in a scene for the dress code the day's appointments ask for.
+    Off, every image is set in the scene for a day without appointments."""
+    scenes: Mapping[str, str] = field(default_factory=lambda: dict(DEFAULT_SCENES))
+
+    def __post_init__(self) -> None:
+        endpoint = urllib.parse.urlsplit(self.endpoint)
+        local = endpoint.scheme == "http" and endpoint.hostname in LOCAL_HOSTS
+        if endpoint.scheme != "https" and not local:
+            raise InvalidSettings(
+                f"endpoint must be an https URL (http only on this machine), got {self.endpoint!r}"
+            )
+        if not self.model.strip() or "/" in self.model:
+            raise InvalidSettings("model must be an endpoint name such as flux-2-pro")
+        if not 1 <= self.max_references <= MAX_INPUT_IMAGES:
+            raise InvalidSettings(f"max_references must be 1 to {MAX_INPUT_IMAGES}")
+        if self.width % 16 or self.height % 16 or self.width < 64 or self.height < 64:
+            raise InvalidSettings("width and height must be multiples of 16, at least 64")
+        if self.width * self.height > MAX_PIXELS:
+            raise InvalidSettings("FLUX.2 renders at most 4 megapixels")
+        if not 0 <= self.safety_tolerance <= MAX_SAFETY_TOLERANCE:
+            raise InvalidSettings(f"safety_tolerance must be 0 to {MAX_SAFETY_TOLERANCE}")
+        if not 64 * 64 <= self.reference_max_pixels <= MAX_PIXELS:
+            raise InvalidSettings(f"reference_max_pixels must be {64 * 64} to {MAX_PIXELS}")
+        if self.output_format not in MEDIA_TYPES:
+            raise InvalidSettings(f"output_format must be one of {sorted(MEDIA_TYPES)}")
+        if self.request_timeout_s <= 0:
+            raise InvalidSettings("request_timeout_s must be positive")
+        unknown = sorted(self.scenes.keys() - DEFAULT_SCENES.keys())
+        if unknown:
+            raise InvalidSettings(f"unknown scenes: {', '.join(unknown)}")
+
+    def scene(self, occasion: DressCode | None) -> str:
+        """The scene for the day's dress code; a scene the settings leave out keeps its default."""
+        if occasion is None or not self.scene_from_appointments:
+            return self.scenes.get(NO_APPOINTMENTS) or DEFAULT_SCENES[NO_APPOINTMENTS]
+        key = occasion.name.lower()
+        return self.scenes.get(key) or DEFAULT_SCENES[key]
+
+
+@dataclass(frozen=True)
+class Reference:
+    """An item and, when it got a reference slot, its 1-based image number."""
+
+    item: ClothingItem
+    image_number: int | None
+
+
+class BflFluxImageGenerator:
+    """Satisfies `OutfitImageGenerator` with FLUX.2: the photo of the user, when there is one,
+    and the item photos are the reference images."""
+
+    def __init__(self, api_key: str, settings: BflSettings | None = None) -> None:
+        if not api_key:
+            raise ValueError("a BFL API key is required")
+        self.api_key = api_key
+        self.settings = settings or BflSettings()
+        self.base_url = self.settings.endpoint.rstrip("/")
+        self.opener = urllib.request.build_opener(_KeyGuard(self._may_send_key))
+
+    def start(
+        self,
+        items: Sequence[tuple[ClothingItem, Image]],
+        occasion: DressCode | None = None,
+        person: Image | None = None,
+    ) -> RenderJob:
+        """Submits the outfit and returns the task's polling URL as the job token."""
+        if not items:
+            raise ImageGenerationFailed("an outfit without items cannot be rendered")
+        payload = self.payload(items, occasion, person)
+        url = f"{self.base_url}/v1/{self.settings.model}"
+        submitted = _object(self._post(url, payload), "the submission")
+        logger.info(
+            "BFL task %s: %s credits, %s input MP, %s output MP",
+            submitted.get("id"),
+            submitted.get("cost"),
+            submitted.get("input_mp"),
+            submitted.get("output_mp"),
+        )
+        polling_url = submitted.get("polling_url")
+        if not isinstance(polling_url, str) or not polling_url:
+            raise ImageGenerationFailed("BFL accepted the task but sent no polling_url")
+        if not self._may_send_key(polling_url):
+            raise ImageGenerationFailed(
+                f"BFL sent a polling_url on an unexpected host: {polling_url}"
+            )
+        return RenderJob(polling_url)
+
+    def check(self, job: RenderJob) -> Image | None:
+        """Asks once how the task is doing: the image when it is ready, None while it runs or
+        when BFL cannot answer right now. Raises `ImageGenerationFailed` when the task ended
+        without an image or is gone (its result expired), so it must be started again."""
+        if not self._may_send_key(job):
+            raise ImageGenerationFailed(f"not a BFL polling URL: {job}")
+        request = urllib.request.Request(job, headers=self._headers())
+        try:
+            answer = _object(_json(self._fetch(request, MAX_JSON_BYTES)), "the task")
+            if answer.get("status") == READY:
+                # the sample stays for ten minutes, so a failed download is tried next time
+                return self._download(_sample(answer))
+        except _Transient as error:
+            logger.info("BFL could not answer for now, checking again later: %s", error)
+            return None
+        status = answer.get("status")
+        if status in FAILED:
+            raise ImageGenerationFailed(f"BFL ended the task with {status}{_detail(answer)}")
+        return None
+
+    def payload(
+        self,
+        items: Sequence[tuple[ClothingItem, Image]],
+        occasion: DressCode | None = None,
+        person: Image | None = None,
+    ) -> dict[str, object]:
+        """The JSON body for the model: the prompt, the photos (shrunk to the pixel budget)
+        and the output settings. The seed is derived from the rest of the body, so the same
+        outfit in the same scene renders the same way again."""
+        settings = self.settings
+        photos = {item.id: photo for item, photo in items}
+        first_item = 1 if person is None else 2
+        references = assign_references(
+            [item for item, _ in items], first_item, settings.max_references
+        )
+        body: dict[str, object] = {
+            "prompt": build_prompt(references, settings.scene(occasion), person is not None),
+            "width": settings.width,
+            "height": settings.height,
+            "output_format": settings.output_format,
+            "safety_tolerance": settings.safety_tolerance,
+        }
+        if not settings.prompt_upsampling:
+            body["disable_pup"] = True
+        if person is not None:
+            body[_input_field(1)] = self._reference(person)
+        for reference in references:
+            if reference.image_number is not None:
+                photo = photos[reference.item.id]
+                body[_input_field(reference.image_number)] = self._reference(photo)
+        body["seed"] = _seed(body)
+        return body
+
+    def _reference(self, photo: Image) -> str:
+        return _base64(shrink(photo, self.settings.reference_max_pixels))
+
+    def _post(self, url: str, payload: dict[str, object]) -> object:
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode(),
+            headers=self._headers() | {"Content-Type": "application/json"},
+            method="POST",
+        )
+        return _json(self._fetch(request, MAX_JSON_BYTES))
+
+    def _download(self, url: str) -> Image:
+        """Fetches the signed sample URL, without the API key: it needs none."""
+        scheme = urllib.parse.urlsplit(url).scheme
+        if scheme not in ("https", "http"):
+            raise ImageGenerationFailed(f"BFL sent a sample that is not a web URL: {url!r}")
+        request = urllib.request.Request(url)
+        try:
+            with urllib.request.urlopen(
+                request, timeout=self.settings.request_timeout_s
+            ) as response:
+                data = _read_limited(response, MAX_IMAGE_BYTES)
+                sent_type = response.headers.get_content_type()
+        except urllib.error.HTTPError as error:
+            message = f"the rendered image could not be downloaded: {error}"
+            if error.code == 429 or error.code >= 500:
+                raise _Transient(message) from error
+            raise ImageGenerationFailed(message) from error
+        except (OSError, http.client.HTTPException) as error:
+            raise _Transient(f"the rendered image could not be downloaded: {error}") from error
+        if data is None:
+            raise ImageGenerationFailed(f"the rendered image is over {MAX_IMAGE_BYTES} bytes")
+        if not data:
+            raise ImageGenerationFailed("the rendered image is empty")
+        media_type = (
+            sent_type
+            if sent_type.startswith("image/")
+            else MEDIA_TYPES[self.settings.output_format]
+        )
+        return Image(data, media_type)
+
+    def _fetch(self, request: urllib.request.Request, limit: int) -> bytes:
+        """The body of a BFL API answer. Rate limits, server errors and lost connections raise
+        `_Transient`, which `check` takes as "ask again later"; a submission fails on them.
+        Redirects are followed through `_KeyGuard`, so the key stays on BFL hosts."""
+        try:
+            with self.opener.open(request, timeout=self.settings.request_timeout_s) as response:
+                body = _read_limited(response, limit)
+        except urllib.error.HTTPError as error:
+            message = f"BFL answered {error.code}: {_reason(error)}"
+            if error.code == 429 or error.code >= 500:
+                raise _Transient(message) from error
+            raise ImageGenerationFailed(message) from error
+        except (OSError, http.client.HTTPException) as error:
+            raise _Transient(f"BFL is unreachable: {error}") from error
+        if body is None:
+            raise ImageGenerationFailed(f"BFL sent more than {limit} bytes")
+        return body
+
+    def _headers(self) -> dict[str, str]:
+        return {"x-key": self.api_key, "Accept": "application/json"}
+
+    def _may_send_key(self, url: str) -> bool:
+        """The API key goes only to the configured endpoint or to another BFL host over HTTPS,
+        since the global endpoint may hand a task to a regional one."""
+        target = urllib.parse.urlsplit(url)
+        base = urllib.parse.urlsplit(self.base_url)
+        if (target.scheme, target.netloc) == (base.scheme, base.netloc):
+            return True
+        host = target.hostname or ""
+        return target.scheme == "https" and (host == "bfl.ai" or host.endswith(".bfl.ai"))
+
+
+class _Transient(ImageGenerationFailed):
+    """A failure that may pass: a rate limit, a server error or a lost connection."""
+
+
+class _KeyGuard(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect, but without the API key unless the new URL may have it: urllib
+    copies every header of the request to the redirect, whatever its host."""
+
+    def __init__(self, may_send_key: Callable[[str], bool]) -> None:
+        self.may_send_key = may_send_key
+
+    def redirect_request(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: http.client.HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and not self.may_send_key(redirected.full_url):
+            for name in [name for name in redirected.headers if name.lower() == "x-key"]:
+                del redirected.headers[name]
+        return redirected
+
+
+def assign_references(
+    items: Sequence[ClothingItem], first: int = 1, last: int = MAX_INPUT_IMAGES
+) -> list[Reference]:
+    """Orders the items as the prompt names them and numbers them as reference images from
+    `first` to `last`; any further items (accessories, by the order) are named in text only."""
+    ordered = sorted(items, key=lambda item: (ORDER.index(item.category), item.id))
+    return [
+        Reference(item, first + position if first + position <= last else None)
+        for position, item in enumerate(ordered)
+    ]
+
+
+def build_prompt(references: Sequence[Reference], scene: str, with_person: bool = False) -> str:
+    wearer = "The person from image 1" if with_person else "One adult"
+    lines = [
+        f"A full-body fashion photo. {wearer} stands {scene}, facing the camera, head to toe "
+        "in frame, wearing exactly these clothes and nothing else that is visible:",
+    ]
+    for reference in references:
+        lines.append(f"- {_describe(reference)}")
+    keep = "Keep the face, hair and body of the person from image 1. " if with_person else ""
+    lines.append(
+        f"{keep}Reproduce each referenced garment faithfully: same colour, pattern, cut, "
+        "material and details as in its image. Show no other garments, no logos or text, and "
+        "no mannequin or hanger."
+    )
+    return "\n".join(lines)
+
+
+def _describe(reference: Reference) -> str:
+    """The item's category and name; its photo shows the rest."""
+    details = reference.item.details
+    text = f"{details.category.value}: {details.name}"
+    if reference.image_number is not None:
+        text += f", exactly as shown in image {reference.image_number}"
+    return text
+
+
+def _seed(body: Mapping[str, object]) -> int:
+    """A seed from the request's content, within the range of a signed 32-bit integer."""
+    digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).digest()
+    return int.from_bytes(digest[:4]) & 0x7FFFFFFF
+
+
+def _base64(image: Image) -> str:
+    return base64.b64encode(image.data).decode("ascii")
+
+
+def _input_field(image_number: int) -> str:
+    return "input_image" if image_number == 1 else f"input_image_{image_number}"
+
+
+def _sample(answer: dict[str, object]) -> str:
+    result = _object(answer.get("result"), "the result")
+    sample = result.get("sample")
+    if not isinstance(sample, str) or not sample:
+        raise ImageGenerationFailed("BFL reported the task ready but sent no sample URL")
+    return sample
+
+
+def _detail(answer: dict[str, object]) -> str:
+    for name in ("error", "message", "details"):
+        value = answer.get(name)
+        if isinstance(value, str) and value:
+            return f": {value}"
+    return ""
+
+
+def _json(body: bytes) -> object:
+    try:
+        return json.loads(body)
+    except ValueError as error:
+        raise _Transient(f"BFL did not answer in JSON: {error}") from error
+
+
+def _object(value: object, where: str) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise ImageGenerationFailed(f"BFL sent no object for {where}")
+    return cast(dict[str, object], value)
+
+
+def _read_limited(response: IO[bytes], limit: int) -> bytes | None:
+    body = response.read(limit + 1)
+    return None if len(body) > limit else body
+
+
+def _reason(error: urllib.error.HTTPError) -> str:
+    """BFL explains a refusal in JSON, as `{"message": ...}`, `{"error": ...}` or, for a
+    validation error, `{"detail": ...}`."""
+    try:
+        body: object = json.loads(_read_limited(error, MAX_JSON_BYTES) or b"")
+    except (ValueError, OSError):
+        return str(error.reason)
+    if isinstance(body, dict):
+        fields = cast(dict[str, object], body)
+        for name in ("message", "error", "detail"):
+            value = fields.get(name)
+            if isinstance(value, str) and value:
+                return value
+            if value:
+                return json.dumps(value)
+    return str(error.reason)

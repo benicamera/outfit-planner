@@ -4,8 +4,13 @@ import uuid
 from dataclasses import dataclass
 from datetime import date
 
-from outfit_planner.application.ports import Image, ItemPhotoStore, WardrobeRepository
-from outfit_planner.domain.wardrobe import ClothingItem, ItemDetails, ItemId
+from outfit_planner.application.ports import (
+    Image,
+    ItemPhotoStore,
+    UserPhotoStore,
+    WardrobeRepository,
+)
+from outfit_planner.domain.wardrobe import ClothingItem, ItemDetails, ItemId, PhotoRef
 
 
 @dataclass(frozen=True)
@@ -56,3 +61,13 @@ class WashItem:
         washed = item.wash(day)
         self.wardrobe.save(washed)
         return washed
+
+
+@dataclass(frozen=True)
+class SetUserPhoto:
+    """Sets the photo of the user that outfit images show wearing each outfit."""
+
+    store: UserPhotoStore
+
+    def __call__(self, photo: Image) -> PhotoRef:
+        return self.store.put(photo)

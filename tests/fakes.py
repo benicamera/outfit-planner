@@ -7,12 +7,17 @@ from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 
-from outfit_planner.application.ports import Image, ImageGenerationFailed, SourceUnavailable
+from outfit_planner.application.ports import (
+    Image,
+    ImageGenerationFailed,
+    RenderJob,
+    SourceUnavailable,
+)
 from outfit_planner.domain.context import Appointment, CurationContext, DailyWeather
 from outfit_planner.domain.errors import ItemNotFound
 from outfit_planner.domain.outfit import OutfitKey
 from outfit_planner.domain.suggestion import Candidate, DailySuggestion
-from outfit_planner.domain.wardrobe import ClothingItem, ItemId, PhotoRef
+from outfit_planner.domain.wardrobe import ClothingItem, DressCode, ItemId, PhotoRef
 
 
 class InMemoryWardrobe:
@@ -82,17 +87,55 @@ class ScriptedCurator:
 
 @dataclass
 class FakeImageGenerator:
+    """Starts a job per outfit and finishes it after `checks_needed` checks. Outfits in
+    `failing` fail when checked; outfits in `refused` fail to start."""
+
     failing: set[frozenset[ItemId]] = field(default_factory=set[frozenset[ItemId]])
+    refused: set[frozenset[ItemId]] = field(default_factory=set[frozenset[ItemId]])
+    checks_needed: int = 1
     received: list[list[tuple[ItemId, Image]]] = field(
         default_factory=list[list[tuple[ItemId, Image]]]
     )
+    scenes: list[tuple[DressCode | None, Image | None]] = field(
+        default_factory=list[tuple[DressCode | None, Image | None]]
+    )
+    checks: dict[RenderJob, int] = field(default_factory=dict[RenderJob, int])
 
-    def generate(self, items: Sequence[tuple[ClothingItem, Image]]) -> Image:
-        self.received.append([(item.id, photo) for item, photo in items])
+    def start(
+        self,
+        items: Sequence[tuple[ClothingItem, Image]],
+        occasion: DressCode | None = None,
+        person: Image | None = None,
+    ) -> RenderJob:
         ids = frozenset(item.id for item, _ in items)
-        if ids in self.failing:
+        if ids in self.refused:
+            raise ImageGenerationFailed("model refused")
+        self.received.append([(item.id, photo) for item, photo in items])
+        self.scenes.append((occasion, person))
+        return RenderJob(f"job-{len(self.received)}:" + "+".join(sorted(ids)))
+
+    def check(self, job: RenderJob) -> Image | None:
+        self.checks[job] = self.checks.get(job, 0) + 1
+        ids = job.split(":", 1)[1]
+        if frozenset(ItemId(i) for i in ids.split("+")) in self.failing:
             raise ImageGenerationFailed("model unavailable")
-        return Image("+".join(sorted(ids)).encode(), "image/png")
+        if self.checks[job] < self.checks_needed:
+            return None
+        return Image(ids.encode(), "image/png")
+
+
+class InMemoryRenderJobs:
+    def __init__(self) -> None:
+        self.jobs: dict[OutfitKey, RenderJob] = {}
+
+    def pending(self) -> dict[OutfitKey, RenderJob]:
+        return dict(self.jobs)
+
+    def put(self, key: OutfitKey, job: RenderJob) -> None:
+        self.jobs[key] = job
+
+    def remove(self, key: OutfitKey) -> None:
+        self.jobs.pop(key, None)
 
 
 class InMemoryImageStore:
@@ -117,6 +160,21 @@ class InMemoryPhotoStore:
 
     def get(self, ref: PhotoRef) -> Image:
         return self.photos[ref]
+
+
+class InMemoryUserPhoto:
+    def __init__(self, photo: Image | None = None) -> None:
+        self.photo: tuple[PhotoRef, Image] | None = None
+        if photo is not None:
+            self.put(photo)
+
+    def get(self) -> tuple[PhotoRef, Image] | None:
+        return self.photo
+
+    def put(self, photo: Image) -> PhotoRef:
+        ref = PhotoRef(hashlib.sha256(photo.data).hexdigest())
+        self.photo = (ref, photo)
+        return ref
 
 
 @dataclass

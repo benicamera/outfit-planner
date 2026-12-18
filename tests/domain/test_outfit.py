@@ -2,7 +2,7 @@ import pytest
 
 from outfit_planner.domain.errors import InvalidOutfit
 from outfit_planner.domain.outfit import Outfit, outfit_key
-from outfit_planner.domain.wardrobe import Category, ClothingItem
+from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode, PhotoRef
 from tests.builders import details, ids, item
 
 TEE = item("tee", Category.TOP)
@@ -57,3 +57,14 @@ def test_key_ignores_order_but_changes_when_an_item_is_revised() -> None:
     assert outfit_key([SNEAKERS, JEANS, TEE]) == key
     assert outfit_key([TEE.revise(details("tee")), JEANS, SNEAKERS]) != key
     assert outfit_key([SHIRT, JEANS, SNEAKERS]) != key
+
+
+def test_key_changes_with_the_occasion_and_the_person() -> None:
+    key = outfit_key([TEE, JEANS, SNEAKERS])
+    office = outfit_key([TEE, JEANS, SNEAKERS], DressCode.BUSINESS)
+    me = outfit_key([TEE, JEANS, SNEAKERS], person=PhotoRef("me"))
+
+    assert len({key, office, me}) == 3
+    assert outfit_key([TEE, JEANS, SNEAKERS], DressCode.BUSINESS) == office
+    assert outfit_key([TEE, JEANS, SNEAKERS], DressCode.FORMAL) != office
+    assert outfit_key([TEE, JEANS, SNEAKERS], person=PhotoRef("you")) != me

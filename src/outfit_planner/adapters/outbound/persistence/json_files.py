@@ -1,4 +1,4 @@
-"""The wardrobe and the days as JSON files.
+"""The wardrobe, the days and the renders under way as JSON files.
 
 The wardrobe is one file, an object keyed by item id. Each day is its own file, named by
 its date. Categories are stored by value and dress codes by lower-case name, dates and
@@ -15,9 +15,10 @@ from pathlib import Path
 from typing import cast
 
 from outfit_planner.adapters.outbound.storage.files import write_atomically
+from outfit_planner.application.ports import RenderJob
 from outfit_planner.domain.context import Appointment, DailyWeather
 from outfit_planner.domain.errors import DomainError, ItemNotFound
-from outfit_planner.domain.outfit import Outfit
+from outfit_planner.domain.outfit import Outfit, OutfitKey
 from outfit_planner.domain.suggestion import DailySuggestion, Round
 from outfit_planner.domain.wardrobe import (
     Category,
@@ -77,6 +78,29 @@ class JsonSuggestions:
 
     def save(self, suggestion: DailySuggestion) -> None:
         _write(self.directory / f"{suggestion.day.isoformat()}.json", _encode_day(suggestion))
+
+
+class JsonRenderJobs:
+    """Satisfies `RenderJobs`: one file, an object from image key to job. A missing file is
+    no render under way."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def pending(self) -> dict[OutfitKey, RenderJob]:
+        return _read(self.path, _decode_jobs) or {}
+
+    def put(self, key: OutfitKey, job: RenderJob) -> None:
+        _write(self.path, self.pending() | {key: job})
+
+    def remove(self, key: OutfitKey) -> None:
+        jobs = self.pending()
+        if jobs.pop(key, None) is not None:
+            _write(self.path, jobs)
+
+
+def _decode_jobs(raw: object) -> dict[OutfitKey, RenderJob]:
+    return {OutfitKey(key): RenderJob(_str(job)) for key, job in _object(raw).items()}
 
 
 def _day_of(path: Path) -> date | None:

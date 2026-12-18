@@ -21,11 +21,12 @@ Stack decisions so far:
 | Tooling | uv (Python, dependencies, lockfile), pytest, ruff (lint + format), pyright |
 | Weather | Open-Meteo (no API key) |
 | Appointments | a private ICS feed URL (works for Google, Outlook, iCloud) |
-| Outfit images | Black Forest Labs API, FLUX.2 [pro], with the item photos as reference images |
+| Outfit images | Black Forest Labs API, FLUX.2 [pro], with the item photos as reference images, shrunk with OpenCV (`opencv-python-headless`) |
 | UI | CLI (argparse); the web framework is still undecided |
-| Database | JSON files in a data folder (`wardrobe.json`, `days/`, `photos/`), chosen for the CLI |
+| Background work | the OS scheduler (cron, Windows Task Scheduler) runs short CLI commands; no daemon, because the app will most likely run on low-end hardware |
+| Database | JSON files in a data folder (`wardrobe.json`, `days/`, `photos/`, `user/`, `images/`, `renders.json`), chosen for the CLI |
 
-The domain and application layers are tested with the in-memory fakes in `tests/fakes.py`. The adapters so far are the CLI, file storage (JSON files and photos), the Open-Meteo weather and the system clock. The calendar and image adapters do not exist yet. Do not assume the web framework: ask, or record the decision here once it is made.
+The domain and application layers are tested with the in-memory fakes in `tests/fakes.py`. The adapters so far are the CLI, file storage (JSON files and photos), the Open-Meteo weather, the system clock and the BFL FLUX.2 [pro] image generator (`adapters/outbound/imaging/bfl_flux.py`, tested against a local fake of the API in `tests/adapters/fake_bfl.py`). Its settings are the `imaging` section of `settings.json`; the BFL API key is a secret and stays out of it. The image generator is wired into the composition root: its port never waits (`start` returns a job token, `check` asks once), `RenderDayImages` starts the day's renders and `CollectImages` stores the finished ones. The OS scheduler runs `outfit-planner render` daily and `outfit-planner collect` every few minutes (`outfit-planner schedule` prints the entries). Do not add a long-running process, a background thread that waits on renders, or a blocking poll: the app targets low-end hardware (see the decision in `docs/architecture.md`). The API key comes from `BFL_API_KEY` or the file `bfl_api_key` in the data folder. The calendar adapter does not exist yet. Do not assume the web framework: ask, or record the decision here once it is made.
 
 ## Architecture: hexagonal (ports and adapters)
 
@@ -59,7 +60,7 @@ Curation (choosing three outfits from the wardrobe given history, weather, and a
 
 Past outfits are not a separate store: each day's `DailySuggestion` records every round of three offered outfits (the user can re-roll until something is worn; rejected rounds are kept as a taste signal), the weather and appointments they were curated for, and what the user wore (a suggestion or any other outfit from the wardrobe). History is the past suggestions. The domain enforces the rules for a valid day (three distinct, complete outfits from active wardrobe items); a curator only proposes ranked candidates. Every clothing item has a required photo, which the image generator gets as a reference image. Images are keyed by the outfit's content, so an outfit seen again reuses its image.
 
-The web UI/API and a daily scheduler are inbound adapters that call use cases such as `CurateDay`, `RenderDayImages` and `ChooseOutfit`. The full design (types, port signatures, use cases, invariants, open questions) is in `docs/architecture.md`; change it there when the design changes. Keep provider-specific details (API clients, prompt formats for the image model, response schemas) inside the adapters.
+The CLI (run by the OS scheduler for background work) and later the web UI/API are inbound adapters that call use cases such as `CurateDay`, `RenderDayImages`, `CollectImages` and `ChooseOutfit`. The full design (types, port signatures, use cases, invariants, open questions) is in `docs/architecture.md`; change it there when the design changes. Keep provider-specific details (API clients, prompt formats for the image model, response schemas) inside the adapters.
 
 ### Package layout
 
@@ -68,9 +69,10 @@ src/outfit_planner/
   domain/          entities, value objects, rule-based curator (stdlib only)
   application/     ports.py (typing.Protocol) and one module per use case
   adapters/
-    inbound/       cli/, later web/ and scheduler/
-    outbound/      persistence/, storage/, weather/, calendar/, clock.py, later imaging/ and curation/
-  config.py        settings file (JSON) parsed into domain settings
+    inbound/       cli/ (with schedule.py: the OS scheduler entries), later web/
+    outbound/      persistence/, storage/, weather/, calendar/, imaging/, clock.py, later curation/
+  config.py        settings file (JSON) parsed into domain settings and adapter settings
+                   (`BflSettings`); it sits beside the composition root, so it may import adapters
   bootstrap.py     composition root
 tests/             fakes.py (in-memory ports), domain/, application/, adapters/
 ```

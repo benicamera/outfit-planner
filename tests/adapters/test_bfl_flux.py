@@ -1,0 +1,469 @@
+import base64
+import hashlib
+from collections.abc import Iterator
+
+import cv2
+import numpy as np
+import pytest
+
+from outfit_planner.adapters.outbound.imaging.bfl_flux import (
+    DEFAULT_SCENES,
+    MAX_INPUT_IMAGES,
+    BflFluxImageGenerator,
+    BflSettings,
+    assign_references,
+    build_prompt,
+)
+from outfit_planner.application.ports import Image, ImageGenerationFailed, RenderJob
+from outfit_planner.domain.errors import InvalidSettings
+from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode, ItemDetails
+from tests.adapters.fake_bfl import (
+    API_KEY,
+    JPEG,
+    FakeBfl,
+    Reply,
+    redirect,
+    reply,
+    running,
+)
+from tests.adapters.fake_bfl import TASK_ID as TASK
+from tests.builders import EVERY_CODE, item
+
+
+@pytest.fixture(autouse=True)
+def no_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake API is local, so a proxy set in the environment must not see it."""
+    monkeypatch.setenv("no_proxy", "*")
+
+
+@pytest.fixture
+def bfl() -> Iterator[FakeBfl]:
+    with running() as fake:
+        yield fake
+
+
+def generator(bfl: FakeBfl, **options: object) -> BflFluxImageGenerator:
+    settings = BflSettings(endpoint=bfl.base_url, **options)  # type: ignore[arg-type]
+    return BflFluxImageGenerator(API_KEY, settings)
+
+
+def render(
+    flux: BflFluxImageGenerator,
+    items: list[tuple[ClothingItem, Image]],
+    occasion: DressCode | None = None,
+    person: Image | None = None,
+    checks: int = 20,
+) -> Image:
+    """Starts the render and checks it as a scheduler would, at most `checks` times."""
+    job = flux.start(items, occasion, person)
+    for _ in range(checks):
+        image = flux.check(job)
+        if image is not None:
+            return image
+    raise AssertionError(f"no image after {checks} checks")
+
+
+def photo(name: str) -> Image:
+    """A small PNG with a colour of its own, so each photo's bytes differ."""
+    colour = list(hashlib.sha256(name.encode()).digest()[:3])
+    pixels = np.full((8, 8, 3), colour, dtype=np.uint8)
+    ok, encoded = cv2.imencode(".png", pixels)
+    assert ok
+    return Image(encoded.tobytes(), "image/png")
+
+
+def sent(name: str) -> str:
+    """The photo as the request carries it: small enough to go unchanged."""
+    return base64.b64encode(photo(name).data).decode()
+
+
+def described(item_id: str, category: Category, **fields: object) -> ClothingItem:
+    plain = item(item_id, category)
+    return ClothingItem(
+        plain.id,
+        ItemDetails(item_id.replace("-", " "), category, 3, EVERY_CODE, **fields),  # type: ignore[arg-type]
+        plain.photo,
+    )
+
+
+def outfit() -> list[tuple[ClothingItem, Image]]:
+    items = [
+        described("white-sneakers", Category.SHOES, colors=("white",)),
+        described("blue-jeans", Category.BOTTOM, colors=("blue",), description="slim fit"),
+        described("grey-sweater", Category.TOP, colors=("grey",)),
+    ]
+    return [(clothing, photo(clothing.id)) for clothing in items]
+
+
+def test_renders_an_outfit_from_its_photos(bfl: FakeBfl) -> None:
+    image = render(generator(bfl), outfit())
+
+    assert image == Image(JPEG, "image/jpeg")
+    assert bfl.submit_paths == ["/v1/flux-2-pro"]
+    [body] = bfl.submitted
+    assert body["width"] == 768
+    assert body["height"] == 1024
+    assert body["output_format"] == "jpeg"
+    assert body["input_image"] == sent("grey-sweater")
+    assert body["input_image_2"] == sent("blue-jeans")
+    assert body["input_image_3"] == sent("white-sneakers")
+    assert "input_image_4" not in body
+    assert body["disable_pup"] is True
+    prompt = body["prompt"]
+    assert isinstance(prompt, str)
+    assert "One adult stands in a bright, neutral photo studio" in prompt
+    assert "- top: grey sweater, exactly as shown in image 1\n" in prompt
+    assert "- bottom: blue jeans, exactly as shown in image 2\n" in prompt
+    assert "- shoes: white sneakers, exactly as shown in image 3\n" in prompt
+    assert "slim fit" not in prompt
+    assert "blue," not in prompt
+
+
+def test_the_user_is_image_1_and_the_items_follow(bfl: FakeBfl) -> None:
+    me = photo("me")
+
+    render(generator(bfl), outfit(), person=me)
+
+    [body] = bfl.submitted
+    assert body["input_image"] == sent("me")
+    assert body["input_image_2"] == sent("grey-sweater")
+    assert body["input_image_4"] == sent("white-sneakers")
+    prompt = body["prompt"]
+    assert isinstance(prompt, str)
+    assert "The person from image 1 stands" in prompt
+    assert "- top: grey sweater, exactly as shown in image 2\n" in prompt
+    assert "Keep the face, hair and body of the person from image 1." in prompt
+
+
+@pytest.mark.parametrize("code", list(DressCode))
+def test_opted_in_the_scene_follows_the_days_dress_code(bfl: FakeBfl, code: DressCode) -> None:
+    render(generator(bfl, scene_from_appointments=True), outfit(), occasion=code)
+
+    prompt = bfl.submitted[0]["prompt"]
+    assert isinstance(prompt, str)
+    assert f"stands {DEFAULT_SCENES[code.name.lower()]}, facing" in prompt
+
+
+def test_a_scene_from_the_settings_replaces_its_default(bfl: FakeBfl) -> None:
+    scenes = {"business": "in a glass meeting room"}
+
+    flux = generator(bfl, scenes=scenes, scene_from_appointments=True)
+    render(flux, outfit(), occasion=DressCode.BUSINESS)
+    render(flux, outfit(), occasion=DressCode.FORMAL)
+
+    first, second = (body["prompt"] for body in bfl.submitted)
+    assert isinstance(first, str) and isinstance(second, str)
+    assert "stands in a glass meeting room," in first
+    assert f"stands {DEFAULT_SCENES['formal']}," in second
+
+
+def test_by_default_every_image_is_set_in_the_neutral_scene(bfl: FakeBfl) -> None:
+    render(generator(bfl), outfit(), occasion=DressCode.FORMAL)
+
+    prompt = bfl.submitted[0]["prompt"]
+    assert isinstance(prompt, str)
+    assert f"stands {DEFAULT_SCENES['none']}, facing" in prompt
+
+
+def test_the_model_and_size_come_from_the_settings(bfl: FakeBfl) -> None:
+    render(generator(bfl, model="flux-2-max", width=1024, height=1024), outfit())
+
+    assert bfl.submit_paths == ["/v1/flux-2-max"]
+    assert (bfl.submitted[0]["width"], bfl.submitted[0]["height"]) == (1024, 1024)
+
+
+def test_start_submits_and_returns_without_polling(bfl: FakeBfl) -> None:
+    job = generator(bfl).start(outfit())
+
+    assert job == f"{bfl.base_url}/v1/get_result?id={TASK}"
+    assert len(bfl.submitted) == 1
+    assert bfl.polls == 0
+
+
+def test_each_check_asks_once_with_the_key_and_downloads_without_it(bfl: FakeBfl) -> None:
+    bfl.statuses = ["Pending", "Reasoning", "Generating", "Ready"]
+    flux = generator(bfl)
+    job = flux.start(outfit())
+
+    answers = [flux.check(job) for _ in range(4)]
+
+    assert answers[:3] == [None, None, None]
+    assert answers[3] == Image(JPEG, "image/jpeg")
+    assert bfl.polls == 4
+    assert bfl.poll_keys == [API_KEY] * 4
+    assert bfl.download_keys == [None]
+
+
+def test_a_check_of_a_job_that_is_not_a_bfl_url_sends_nothing(bfl: FakeBfl) -> None:
+    with pytest.raises(ImageGenerationFailed, match="not a BFL polling URL"):
+        generator(bfl).check(RenderJob("https://attacker.example/steal"))
+
+    assert bfl.polls == 0
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "Error",
+        "Request Moderated",
+        "Content Moderated",
+        "Task not found",
+        "No Card Generated",
+        "Failed",
+    ],
+)
+def test_a_task_that_ends_without_an_image_fails(bfl: FakeBfl, status: str) -> None:
+    bfl.statuses = ["Pending", status]
+
+    with pytest.raises(ImageGenerationFailed, match=status):
+        render(generator(bfl), outfit())
+
+    assert bfl.download_keys == []
+
+
+def test_a_failed_task_reports_bfls_reason(bfl: FakeBfl) -> None:
+    bfl.statuses = ["Error"]
+    bfl.poll_extra = {"error": "invalid_image"}
+
+    with pytest.raises(ImageGenerationFailed, match="Error: invalid_image"):
+        render(generator(bfl), outfit())
+
+
+def test_an_unknown_status_is_polled_again(bfl: FakeBfl) -> None:
+    bfl.statuses = ["Queued", "Ready"]
+
+    assert render(generator(bfl), outfit()).data == JPEG
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "reason"),
+    [
+        (402, {"message": "Your account does not have enough credits"}, "402: Your account"),
+        (403, {"detail": "Forbidden"}, "403: Forbidden"),
+        (422, {"detail": [{"loc": ["body", "width"], "msg": "bad"}]}, "422: .*width"),
+        (429, {"message": "Too many concurrent requests"}, "429: Too many"),
+        (500, {"message": "boom"}, "500: boom"),
+    ],
+)
+def test_a_refused_submission_fails_with_the_reason(
+    bfl: FakeBfl, status: int, body: object, reason: str
+) -> None:
+    bfl.submit_reply = reply(status, body)
+
+    with pytest.raises(ImageGenerationFailed, match=reason):
+        render(generator(bfl), outfit())
+
+    assert bfl.polls == 0
+
+
+def test_a_wrong_key_fails(bfl: FakeBfl) -> None:
+    wrong = BflFluxImageGenerator("bfl_wrong", BflSettings(endpoint=bfl.base_url))
+
+    with pytest.raises(ImageGenerationFailed, match="401: Not authenticated"):
+        render(wrong, outfit())
+
+
+def test_a_submission_without_a_polling_url_fails(bfl: FakeBfl) -> None:
+    bfl.submit_reply = reply(200, {"id": "task-123"})
+
+    with pytest.raises(ImageGenerationFailed, match="polling_url"):
+        render(generator(bfl), outfit())
+
+
+def test_rate_limits_server_errors_and_lost_answers_mean_check_again_later(
+    bfl: FakeBfl,
+) -> None:
+    bfl.poll_replies = [
+        reply(429, {"message": "slow down"}, **{"Retry-After": "7"}),
+        reply(503, {"message": "busy"}),
+        Reply(200, b"<html>Bad Gateway</html>"),
+    ]
+    flux = generator(bfl)
+    job = flux.start(outfit())
+
+    assert [flux.check(job) for _ in range(3)] == [None, None, None]
+    assert render(flux, outfit()).data == JPEG
+
+
+def test_a_client_error_while_polling_fails_at_once(bfl: FakeBfl) -> None:
+    bfl.poll_replies = [reply(401, {"detail": "Not authenticated"})]
+
+    with pytest.raises(ImageGenerationFailed, match="401"):
+        render(generator(bfl), outfit())
+
+    assert bfl.polls == 1
+
+
+def test_the_key_is_not_sent_to_a_foreign_polling_url(bfl: FakeBfl) -> None:
+    bfl.polling_url = "https://attacker.example/v1/get_result?id=task-123"
+
+    with pytest.raises(ImageGenerationFailed, match="unexpected host"):
+        render(generator(bfl), outfit())
+
+
+def test_a_ready_task_without_a_sample_fails(bfl: FakeBfl) -> None:
+    bfl.statuses = ["Ready"]
+    bfl.sample_url = ""
+
+    with pytest.raises(ImageGenerationFailed, match="no sample"):
+        render(generator(bfl), outfit())
+
+
+def test_a_sample_that_is_not_a_web_url_fails(bfl: FakeBfl) -> None:
+    bfl.sample_url = "file:///etc/passwd"
+
+    with pytest.raises(ImageGenerationFailed, match="not a web URL"):
+        render(generator(bfl), outfit())
+
+
+def test_an_expired_sample_fails(bfl: FakeBfl) -> None:
+    bfl.sample_url = f"{bfl.base_url}/expired/sample.jpeg"
+
+    with pytest.raises(ImageGenerationFailed, match="could not be downloaded"):
+        render(generator(bfl), outfit())
+
+
+def test_a_download_that_fails_for_now_is_tried_at_the_next_check(bfl: FakeBfl) -> None:
+    bfl.statuses = ["Ready"]
+    bfl.download_replies = [reply(503, {"detail": "busy"})]
+    flux = generator(bfl)
+    job = flux.start(outfit())
+
+    assert flux.check(job) is None
+    assert flux.check(job) == Image(JPEG, "image/jpeg")
+    assert len(bfl.download_keys) == 2
+
+
+def test_png_output_is_asked_for_and_typed(bfl: FakeBfl) -> None:
+    bfl.image = b"\x89PNG fake"
+    bfl.image_type = "application/octet-stream"
+
+    image = render(generator(bfl, output_format="png"), outfit())
+
+    assert bfl.submitted[0]["output_format"] == "png"
+    assert image == Image(b"\x89PNG fake", "image/png")
+
+
+def test_an_empty_outfit_is_not_submitted(bfl: FakeBfl) -> None:
+    with pytest.raises(ImageGenerationFailed):
+        render(generator(bfl), [])
+
+    assert bfl.submitted == []
+
+
+def test_accessories_past_the_reference_limit_are_named_in_text_only() -> None:
+    accessories = [described(f"ring-{n}", Category.ACCESSORY) for n in range(MAX_INPUT_IMAGES)]
+    base = [described("dress", Category.ONE_PIECE), described("boots", Category.SHOES)]
+
+    references = assign_references(accessories + base)
+
+    numbered = [r for r in references if r.image_number is not None]
+    assert [r.image_number for r in numbered] == list(range(1, MAX_INPUT_IMAGES + 1))
+    assert [r.item.id for r in numbered[:2]] == ["dress", "boots"]
+    left_out = [r.item.id for r in references if r.image_number is None]
+    assert left_out == ["ring-6", "ring-7"]
+    prompt = build_prompt(references, "in a studio")
+    assert "accessory: ring 7\n" in prompt
+
+
+def test_the_users_photo_takes_a_reference_slot_from_the_items() -> None:
+    accessories = [described(f"ring-{n}", Category.ACCESSORY) for n in range(MAX_INPUT_IMAGES)]
+
+    references = assign_references(accessories, first=2, last=5)
+
+    assert [r.image_number for r in references] == [2, 3, 4, 5, None, None, None, None]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"width": 770},
+        {"height": 32},
+        {"width": 4096, "height": 4096},
+        {"output_format": "webp"},
+        {"endpoint": "ftp://api.bfl.ai"},
+        {"model": "../v2/other"},
+        {"max_references": 9},
+        {"max_references": 0},
+        {"request_timeout_s": 0},
+        {"endpoint": "http://api.bfl.ai"},
+        {"safety_tolerance": 6},
+        {"safety_tolerance": -1},
+        {"reference_max_pixels": 100},
+        {"scenes": {"party": "on a dance floor"}},
+    ],
+)
+def test_impossible_settings_are_refused(options: dict[str, object]) -> None:
+    with pytest.raises(InvalidSettings):
+        BflSettings(**options)  # type: ignore[arg-type]
+
+
+def test_a_key_is_required() -> None:
+    with pytest.raises(ValueError):
+        BflFluxImageGenerator("")
+
+
+def test_prompt_upsampling_can_be_turned_on(bfl: FakeBfl) -> None:
+    render(generator(bfl, prompt_upsampling=True), outfit())
+
+    assert "disable_pup" not in bfl.submitted[0]
+
+
+def test_big_photos_are_shrunk_before_they_are_sent(bfl: FakeBfl) -> None:
+    big = np.full((2000, 1500, 3), 90, np.uint8)
+    ok, data = cv2.imencode(".jpg", big)
+    assert ok
+    items = [(clothing, Image(data.tobytes(), "image/jpeg")) for clothing, _ in outfit()]
+
+    render(generator(bfl, reference_max_pixels=256 * 256), items)
+
+    sent_photo = base64.b64decode(str(bfl.submitted[0]["input_image"]))
+    pixels = cv2.imdecode(np.frombuffer(sent_photo, np.uint8), cv2.IMREAD_COLOR)
+    assert pixels is not None
+    assert pixels.shape[0] * pixels.shape[1] <= 256 * 256
+
+
+def test_a_photo_that_is_no_image_is_not_submitted(bfl: FakeBfl) -> None:
+    items = [(clothing, Image(b"not an image", "image/jpeg")) for clothing, _ in outfit()]
+
+    with pytest.raises(ImageGenerationFailed, match="not readable"):
+        render(generator(bfl), items)
+
+    assert bfl.submitted == []
+
+
+def test_the_safety_tolerance_and_a_content_seed_are_sent(bfl: FakeBfl) -> None:
+    flux = generator(bfl, safety_tolerance=4, scene_from_appointments=True)
+    render(flux, outfit())
+    render(flux, outfit())
+    render(flux, outfit(), occasion=DressCode.FORMAL)
+
+    first, again, formal = bfl.submitted
+    assert first["safety_tolerance"] == 4
+    assert isinstance(first["seed"], int) and 0 <= first["seed"] < 2**31
+    assert again["seed"] == first["seed"]
+    assert formal["seed"] != first["seed"]
+
+
+def test_a_redirect_to_another_host_does_not_get_the_key(bfl: FakeBfl) -> None:
+    other_host = bfl.base_url.replace("127.0.0.1", "localhost")
+    bfl.poll_replies = [redirect(f"{other_host}/elsewhere/{TASK}")]
+
+    assert render(generator(bfl), outfit()).data == JPEG
+    assert bfl.elsewhere_keys == [None]
+
+
+def test_a_redirect_on_the_api_host_keeps_the_key(bfl: FakeBfl) -> None:
+    bfl.poll_replies = [redirect(f"{bfl.base_url}/elsewhere/{TASK}")]
+
+    assert render(generator(bfl), outfit()).data == JPEG
+    assert bfl.elsewhere_keys == [API_KEY]
+
+
+def test_the_cost_of_a_task_is_logged(bfl: FakeBfl, caplog: pytest.LogCaptureFixture) -> None:
+    bfl.submit_extra = {"cost": 4.5, "input_mp": 3.1, "output_mp": 0.79}
+
+    with caplog.at_level("INFO"):
+        render(generator(bfl), outfit())
+
+    assert "4.5 credits, 3.1 input MP, 0.79 output MP" in caplog.text
