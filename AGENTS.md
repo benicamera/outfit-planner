@@ -84,6 +84,7 @@ The project is a uv project. Update this section if the commands change.
 - Install dependencies: `uv sync`
 - Run all tests: `uv run pytest`
 - Run a single test: `uv run pytest tests/path/test_file.py::test_name`
+- Run only the browser tests of the web UI: `uv run pytest -m ui`; leave them out with `uv run pytest -m "not ui"`. They live in `tests/ui/`, start `outfit-planner serve` on a temporary data folder and drive it with Playwright's Chromium (`uv run playwright install chromium`), or with the one at `/opt/pw-browsers/chromium`. With neither, they skip.
 - Lint / format: `uv run ruff check .` and `uv run ruff format .`
 - Type check: `uv run pyright`
 - Run the app: `uv run outfit-planner --help`
