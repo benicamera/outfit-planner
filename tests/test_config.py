@@ -101,6 +101,7 @@ def test_whole_numbers_are_accepted_for_weights() -> None:
         {"imaging": {"scenes": {"business": 1}}},
         {"imaging": {"scenes": {"party": "on a dance floor"}}},
         {"imaging": {"scenes": []}},
+        {"imaging": {"scene_from_appointments": "yes"}},
     ],
 )
 def test_a_wrong_file_is_rejected(raw: object) -> None:
@@ -145,6 +146,7 @@ def test_the_imaging_section_is_read() -> None:
             "width": 1024,
             "prompt_upsampling": True,
             "request_timeout_s": 60,
+            "scene_from_appointments": True,
             "scenes": {"business": "in a glass meeting room"},
         }
     }
@@ -156,6 +158,7 @@ def test_the_imaging_section_is_read() -> None:
         width=1024,
         prompt_upsampling=True,
         request_timeout_s=60.0,
+        scene_from_appointments=True,
         scenes={"business": "in a glass meeting room"},
     )
 

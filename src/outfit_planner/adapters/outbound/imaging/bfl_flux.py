@@ -101,6 +101,9 @@ class BflSettings:
     reference_max_pixels: int = 1024 * 1024
     """Each reference photo is shrunk to this many pixels: BFL bills input megapixels."""
     request_timeout_s: float = 30
+    scene_from_appointments: bool = False
+    """Opt-in: set each image in a scene for the dress code the day's appointments ask for.
+    Off, every image is set in the scene for a day without appointments."""
     scenes: Mapping[str, str] = field(default_factory=lambda: dict(DEFAULT_SCENES))
 
     def __post_init__(self) -> None:
@@ -132,7 +135,9 @@ class BflSettings:
 
     def scene(self, occasion: DressCode | None) -> str:
         """The scene for the day's dress code; a scene the settings leave out keeps its default."""
-        key = NO_APPOINTMENTS if occasion is None else occasion.name.lower()
+        if occasion is None or not self.scene_from_appointments:
+            return self.scenes.get(NO_APPOINTMENTS) or DEFAULT_SCENES[NO_APPOINTMENTS]
+        key = occasion.name.lower()
         return self.scenes.get(key) or DEFAULT_SCENES[key]
 
 

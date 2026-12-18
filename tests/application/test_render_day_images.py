@@ -38,7 +38,10 @@ C = ids("dress", "sneakers")
 
 
 class World:
-    def __init__(self, appointments: tuple[Appointment, ...] = ()) -> None:
+    def __init__(
+        self, appointments: tuple[Appointment, ...] = (), scene_from_appointments: bool = False
+    ) -> None:
+        self.scene_from_appointments = scene_from_appointments
         self.photos = InMemoryPhotoStore()
         self.wardrobe = InMemoryWardrobe(self._with_stored_photos(wardrobe()))
         self.suggestions = InMemorySuggestions()
@@ -63,7 +66,12 @@ class World:
         ]
 
     def start(self, day: date = DAY) -> Started:
-        plan = PlanDayRenders(self.wardrobe, self.suggestions, self.user_photo)
+        plan = PlanDayRenders(
+            self.wardrobe,
+            self.suggestions,
+            self.user_photo,
+            scene_from_appointments=self.scene_from_appointments,
+        )
         return RenderDayImages(plan, self.photos, self.generator, self.images, self.jobs)(day)
 
     def collect(self) -> Collected:
@@ -152,8 +160,20 @@ def test_without_appointments_or_a_user_photo_the_scene_is_neutral() -> None:
     assert world.generator.scenes == [(None, None)] * 3
 
 
-def test_the_scene_follows_the_strictest_dress_code_of_the_appointments() -> None:
-    world = World((appointment("coffee with Sam"), appointment("board meeting")))
+def test_by_default_the_appointments_do_not_set_the_scene() -> None:
+    world = World((appointment("board meeting"),))
+
+    world.render()
+
+    assert world.generator.scenes == [(None, None)] * 3
+    assert world.key(A) in world.images.images
+
+
+def test_opted_in_the_scene_follows_the_strictest_dress_code_of_the_appointments() -> None:
+    world = World(
+        (appointment("coffee with Sam"), appointment("board meeting")),
+        scene_from_appointments=True,
+    )
 
     world.render()
 

@@ -43,19 +43,25 @@ class DayRenders:
 
 @dataclass(frozen=True)
 class PlanDayRenders:
-    """Works out what each outfit of the day's current round is rendered with: the dress
-    code the day's appointments ask for and the user's photo. Both are part of each key."""
+    """Works out what each outfit of the day's current round is rendered with: the user's
+    photo and, only if `scene_from_appointments` is on, the dress code the day's appointments
+    ask for (otherwise every image is set in a neutral scene). Both are part of each key."""
 
     wardrobe: WardrobeRepository
     suggestions: SuggestionRepository
     user_photo: UserPhotoStore
     settings: CurationSettings = DEFAULT_SETTINGS
+    scene_from_appointments: bool = False
 
     def __call__(self, day: date) -> DayRenders:
         suggestion = self.suggestions.get(day)
         if suggestion is None:
             raise DayNotFound(str(day))
-        occasion = required_dress_code(suggestion.appointments, self.settings)
+        occasion = (
+            required_dress_code(suggestion.appointments, self.settings)
+            if self.scene_from_appointments
+            else None
+        )
         user = self.user_photo.get()
         person_ref, person = (None, None) if user is None else user
         outfits: list[OutfitRender] = []

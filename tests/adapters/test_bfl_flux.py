@@ -136,8 +136,8 @@ def test_the_user_is_image_1_and_the_items_follow(bfl: FakeBfl) -> None:
 
 
 @pytest.mark.parametrize("code", list(DressCode))
-def test_the_scene_follows_the_days_dress_code(bfl: FakeBfl, code: DressCode) -> None:
-    render(generator(bfl), outfit(), occasion=code)
+def test_opted_in_the_scene_follows_the_days_dress_code(bfl: FakeBfl, code: DressCode) -> None:
+    render(generator(bfl, scene_from_appointments=True), outfit(), occasion=code)
 
     prompt = bfl.submitted[0]["prompt"]
     assert isinstance(prompt, str)
@@ -147,13 +147,22 @@ def test_the_scene_follows_the_days_dress_code(bfl: FakeBfl, code: DressCode) ->
 def test_a_scene_from_the_settings_replaces_its_default(bfl: FakeBfl) -> None:
     scenes = {"business": "in a glass meeting room"}
 
-    render(generator(bfl, scenes=scenes), outfit(), occasion=DressCode.BUSINESS)
-    render(generator(bfl, scenes=scenes), outfit(), occasion=DressCode.FORMAL)
+    flux = generator(bfl, scenes=scenes, scene_from_appointments=True)
+    render(flux, outfit(), occasion=DressCode.BUSINESS)
+    render(flux, outfit(), occasion=DressCode.FORMAL)
 
     first, second = (body["prompt"] for body in bfl.submitted)
     assert isinstance(first, str) and isinstance(second, str)
     assert "stands in a glass meeting room," in first
     assert f"stands {DEFAULT_SCENES['formal']}," in second
+
+
+def test_by_default_every_image_is_set_in_the_neutral_scene(bfl: FakeBfl) -> None:
+    render(generator(bfl), outfit(), occasion=DressCode.FORMAL)
+
+    prompt = bfl.submitted[0]["prompt"]
+    assert isinstance(prompt, str)
+    assert f"stands {DEFAULT_SCENES['none']}, facing" in prompt
 
 
 def test_the_model_and_size_come_from_the_settings(bfl: FakeBfl) -> None:
@@ -424,9 +433,10 @@ def test_a_photo_that_is_no_image_is_not_submitted(bfl: FakeBfl) -> None:
 
 
 def test_the_safety_tolerance_and_a_content_seed_are_sent(bfl: FakeBfl) -> None:
-    render(generator(bfl, safety_tolerance=4), outfit())
-    render(generator(bfl, safety_tolerance=4), outfit())
-    render(generator(bfl, safety_tolerance=4), outfit(), occasion=DressCode.FORMAL)
+    flux = generator(bfl, safety_tolerance=4, scene_from_appointments=True)
+    render(flux, outfit())
+    render(flux, outfit())
+    render(flux, outfit(), occasion=DressCode.FORMAL)
 
     first, again, formal = bfl.submitted
     assert first["safety_tolerance"] == 4

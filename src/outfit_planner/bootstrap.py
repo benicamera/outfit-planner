@@ -89,7 +89,13 @@ def build_app(data_dir: Path) -> App:
     images = FileImageStore(data_dir / "images")
     jobs = JsonRenderJobs(data_dir / "renders.json")
     generator = _image_generator(data_dir, settings)
-    plan = PlanDayRenders(wardrobe, suggestions, user_photo, settings.curation)
+    plan = PlanDayRenders(
+        wardrobe,
+        suggestions,
+        user_photo,
+        settings.curation,
+        scene_from_appointments=settings.imaging.scene_from_appointments,
+    )
     return App(
         curate_day=CurateDay(wardrobe, suggestions, weather, NoCalendar(), curator),
         reroll_day=RerollDay(wardrobe, suggestions, curator),
