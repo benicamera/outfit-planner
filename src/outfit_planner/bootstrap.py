@@ -2,26 +2,48 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from outfit_planner.adapters.outbound.calendar.unavailable import NoCalendar
 from outfit_planner.adapters.outbound.clock import SystemClock
-from outfit_planner.adapters.outbound.persistence.json_files import JsonSuggestions, JsonWardrobe
-from outfit_planner.adapters.outbound.storage.files import FilePhotoStore, FileUserPhoto
+from outfit_planner.adapters.outbound.imaging.bfl_flux import BflFluxImageGenerator
+from outfit_planner.adapters.outbound.imaging.unavailable import NoImageGenerator
+from outfit_planner.adapters.outbound.persistence.json_files import (
+    JsonRenderJobs,
+    JsonSuggestions,
+    JsonWardrobe,
+)
+from outfit_planner.adapters.outbound.storage.files import (
+    FileImageStore,
+    FilePhotoStore,
+    FileUserPhoto,
+)
 from outfit_planner.adapters.outbound.weather.open_meteo import NoWeather, OpenMeteoWeather
 from outfit_planner.application.curate_day import CurateDay
 from outfit_planner.application.ports import (
     Clock,
+    OutfitImageGenerator,
+    RenderJobs,
     SuggestionRepository,
     WardrobeRepository,
     WeatherProvider,
+)
+from outfit_planner.application.render_day_images import (
+    CollectImages,
+    PlanDayRenders,
+    RenderDayImages,
 )
 from outfit_planner.application.reroll_day import RerollDay
 from outfit_planner.application.wardrobe import AddItem, RetireItem, SetUserPhoto, WashItem
 from outfit_planner.application.wear import ChooseOutfit, RecordWornOutfit
 from outfit_planner.config import Settings, load_settings
 from outfit_planner.domain.curation import RuleBasedCurator
+from outfit_planner.domain.errors import InvalidSettings
+
+API_KEY_VARIABLE = "BFL_API_KEY"
+API_KEY_FILE = "bfl_api_key"
 
 
 @dataclass(frozen=True)
@@ -36,6 +58,11 @@ class App:
     retire_item: RetireItem
     wash_item: WashItem
     set_user_photo: SetUserPhoto
+    plan_day_renders: PlanDayRenders
+    render_day_images: RenderDayImages
+    collect_images: CollectImages
+    images: FileImageStore
+    render_jobs: RenderJobs
     wardrobe: WardrobeRepository
     suggestions: SuggestionRepository
     weather: WeatherProvider
@@ -43,8 +70,9 @@ class App:
 
 
 def build_app(data_dir: Path) -> App:
-    """Wires the app over a data folder: `settings.json`, `wardrobe.json`, `days/`, `photos/`
-    and `user/` (the photo of the user that outfit images show)."""
+    """Wires the app over a data folder: `settings.json`, `wardrobe.json`, `days/`, `photos/`,
+    `user/` (the photo of the user that outfit images show), `images/` (the generated
+    images), `renders.json` (the renders under way) and, optionally, `bfl_api_key`."""
     settings_file = data_dir / "settings.json"
     settings = load_settings(settings_file) if settings_file.exists() else Settings()
     location = settings.location
@@ -57,6 +85,11 @@ def build_app(data_dir: Path) -> App:
         else OpenMeteoWeather(location.latitude, location.longitude, location.timezone)
     )
     curator = RuleBasedCurator(settings.curation)
+    user_photo = FileUserPhoto(data_dir / "user")
+    images = FileImageStore(data_dir / "images")
+    jobs = JsonRenderJobs(data_dir / "renders.json")
+    generator = _image_generator(data_dir, settings)
+    plan = PlanDayRenders(wardrobe, suggestions, user_photo, settings.curation)
     return App(
         curate_day=CurateDay(wardrobe, suggestions, weather, NoCalendar(), curator),
         reroll_day=RerollDay(wardrobe, suggestions, curator),
@@ -65,9 +98,29 @@ def build_app(data_dir: Path) -> App:
         add_item=AddItem(wardrobe, photos),
         retire_item=RetireItem(wardrobe),
         wash_item=WashItem(wardrobe),
-        set_user_photo=SetUserPhoto(FileUserPhoto(data_dir / "user")),
+        set_user_photo=SetUserPhoto(user_photo),
+        plan_day_renders=plan,
+        render_day_images=RenderDayImages(plan, photos, generator, images, jobs),
+        collect_images=CollectImages(generator, images, jobs),
+        images=images,
+        render_jobs=jobs,
         wardrobe=wardrobe,
         suggestions=suggestions,
         weather=weather,
         clock=SystemClock(None if location is None else location.timezone),
     )
+
+
+def _image_generator(data_dir: Path, settings: Settings) -> OutfitImageGenerator:
+    """BFL with the API key from the environment or, for scheduled runs that do not see the
+    shell's environment, from the `bfl_api_key` file in the data folder."""
+    key = os.environ.get(API_KEY_VARIABLE, "").strip()
+    key_file = data_dir / API_KEY_FILE
+    if not key and key_file.is_file():
+        try:
+            key = key_file.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as error:
+            raise InvalidSettings(f"cannot read {key_file}: {error}") from error
+    if not key:
+        return NoImageGenerator(f"no BFL API key: set {API_KEY_VARIABLE} or write it to {key_file}")
+    return BflFluxImageGenerator(key, settings.imaging)

@@ -1,6 +1,6 @@
 # Architecture
 
-Status: the domain, the application layer and the first adapters are implemented in `src/outfit_planner/`. A command line (`outfit-planner`) drives the app, with JSON files for storage and Open-Meteo for the weather. The BFL FLUX.2 [pro] image generator exists (`adapters/outbound/imaging/bfl_flux.py`), but no file-backed image store does and nothing wires the generator in yet, so the CLI renders no images. The calendar adapter does not exist yet, so the CLI curates without appointments. Product and stack decisions are in section 8. The web framework is deliberately not decided yet; nothing in the domain or application layer depends on it.
+Status: the domain, the application layer and the first adapters are implemented in `src/outfit_planner/`. A command line (`outfit-planner`) drives the app, with JSON files for storage and Open-Meteo for the weather. The CLI also renders outfit images with BFL FLUX.2 [pro] (`adapters/outbound/imaging/bfl_flux.py`): `render` starts them, `collect` stores the finished ones, and the operating system's scheduler runs both (`outfit-planner schedule` prints the entries). The calendar adapter does not exist yet, so the CLI curates without appointments. Product and stack decisions are in section 8. The web framework is deliberately not decided yet; nothing in the domain or application layer depends on it.
 
 ## 1. What the system touches
 
@@ -46,13 +46,14 @@ flowchart LR
     subgraph inbound["Inbound adapters"]
         cli["CLI"]
         web["Web UI<br/>(framework not decided)"]
-        scheduler["Daily scheduler"]
+        scheduler["OS scheduler<br/>(cron, Task Scheduler)"]
     end
 
     subgraph app["Application: use cases"]
         curate["CurateDay"]
         reroll["RerollDay"]
         render["RenderDayImages"]
+        collect["CollectImages"]
         choose["ChooseOutfit"]
         worn["RecordWornOutfit"]
         wardrobeuc["Add / Revise / Retire item"]
@@ -74,6 +75,7 @@ flowchart LR
         pCurator(["OutfitCurator"])
         pGen(["OutfitImageGenerator"])
         pImages(["ImageStore"])
+        pJobs(["RenderJobs"])
         pPhotos(["ItemPhotoStore"])
         pClock(["Clock"])
     end
@@ -87,15 +89,15 @@ flowchart LR
         sysclock["System clock + time zone"]
     end
 
-    cli --> curate & reroll & choose & worn & wardrobeuc
+    cli --> curate & reroll & render & collect & choose & worn & wardrobeuc
     web --> curate & reroll & render & choose & worn & wardrobeuc & getimg
-    scheduler --> curate & render
+    scheduler -- "runs the CLI" --> cli
 
     app --> domain
     app --> ports
 
     curator -. implements .-> pCurator
-    db -. implements .-> pWardrobe & pSuggestion
+    db -. implements .-> pWardrobe & pSuggestion & pJobs
     meteo -. implements .-> pWeather
     ics -. implements .-> pCalendar
     bfl -. implements .-> pGen
@@ -171,7 +173,8 @@ Ports are `typing.Protocol`s in `application/ports.py`:
 | WeatherProvider | the forecast for a day; fails with "source unavailable" |
 | AppointmentSource | the appointments on a day; fails with "source unavailable" |
 | OutfitCurator | given a curation context, yield candidate outfits best first |
-| OutfitImageGenerator | given the outfit's items with their photos, the day's occasion (a dress code, or none) and the user's photo (or none), return a generated image of the user, or of a model, wearing the outfit in a scene for the occasion; prompt building stays in the adapter |
+| OutfitImageGenerator | `start`: given the outfit's items with their photos, the day's occasion (a dress code, or none) and the user's photo (or none), start rendering an image of the user, or of a model, wearing the outfit in a scene for the occasion, and return a `RenderJob` token at once; `check`: ask once about a job, returning the image when it is ready, nothing while it renders, and failing when it ended without one. Neither waits. Prompt building and what the token means stay in the adapter |
+| RenderJobs | the renders under way: put, remove and list jobs by outfit key |
 | ImageStore | get or put a generated image by outfit key |
 | UserPhotoStore | the one photo of the user, with the hash of its bytes; setting a new one replaces it |
 | ItemPhotoStore | put a photo (returns its hash as the reference) and get it back by reference |
@@ -185,7 +188,9 @@ Use cases, one class each, with their dependencies passed in at construction:
 | --- | --- | --- |
 | CurateDay | date → the day | Idempotent. Returns the saved day if there is one. Otherwise builds the curation context (weather or appointments left empty when their source is unavailable), asks the curator, starts the day, saves. |
 | RerollDay | date → the day | Builds the context from the day's saved weather and appointments (no new fetch, so all rounds share one context) plus the current wardrobe and history, asks the curator, re-rolls, saves. |
-| RenderDayImages | date → nothing | Idempotent. Derives the day's occasion from its saved appointments (the strictest dress code, as the curator infers it) and loads the user's photo, if any. For each outfit of the current round without an image under its key, loads the items' photos, renders and stores the image. A failed render is logged and left for the next run. |
+| PlanDayRenders | date → the occasion, the user's photo and each outfit of the current round with its items and image key | Derives the day's occasion from its saved appointments (the strictest dress code, as the curator infers it) and loads the user's photo, if any. Shared by the two use cases below and by views that show which images exist. |
+| RenderDayImages | date → how many renders started, and why others did not | Idempotent and quick. For each planned outfit with neither an image nor a render under way, loads the items' photos, starts the render and records the job. A render that does not start is logged and left for the next run. |
+| CollectImages | nothing → how many images were stored, failed or still render | Checks each render under way once. A finished image is stored and its job removed; a failed one (moderated, expired, refused) is removed, so the next `RenderDayImages` starts it again. Does nothing, at no cost, when no render is under way. |
 | ChooseOutfit | date, index → the day | Loads, chooses, saves. |
 | RecordWornOutfit | date, item ids → the day | Loads the items, builds the outfit (retired items allowed: it records the past), wears it, saves. No image is rendered for it. |
 | AddItem / ReviseItem / RetireItem | item fields (and photo) → item | Adding needs a photo; revising may replace it. The photo is stored first, then the item with its reference, so a failure leaves at most an unused photo. |
@@ -203,15 +208,14 @@ src/outfit_planner/
   application/       ports.py curate_day.py reroll_day.py render_day_images.py wear.py wardrobe.py
   adapters/
     inbound/
-      cli/           the `outfit-planner` command: today, reroll, choose, wore, weather, items, add, retire, wash, me
+      cli/           the `outfit-planner` command: today, reroll, choose, wore, weather, items, add, retire, wash, me, render, collect, images, schedule (schedule.py prints the OS scheduler entries)
       web/           routes: today, re-roll, choose, record worn outfit, wardrobe CRUD with photo upload, image and photo by key
-      scheduler/     daily job: CurateDay(today) then RenderDayImages(today)
     outbound/
-      persistence/   WardrobeRepository, SuggestionRepository as JSON files (wardrobe.json, days/YYYY-MM-DD.json)
+      persistence/   WardrobeRepository, SuggestionRepository, RenderJobs as JSON files (wardrobe.json, days/YYYY-MM-DD.json, renders.json)
       weather/       Open-Meteo WeatherProvider; NoWeather when no location is set
       calendar/      ICS-feed AppointmentSource; NoCalendar until it exists
-      imaging/       BFL FLUX.2 OutfitImageGenerator and its BflSettings (prompt template, scenes, API client; bfl_flux.py)
-      storage/       ItemPhotoStore and UserPhotoStore as files (photos/, user/: <sha256>.<ext>); later the ImageStore
+      imaging/       BFL FLUX.2 OutfitImageGenerator and its BflSettings (prompt template, scenes, API client; bfl_flux.py); NoImageGenerator without an API key
+      storage/       ItemPhotoStore, UserPhotoStore and ImageStore as files (photos/, user/: <sha256>.<ext>; images/<outfit key>.<ext>)
       curation/      later: an LLM-backed OutfitCurator
       clock.py       SystemClock: today in the configured time zone
   config.py          the JSON settings file: parse into Settings (CurationSettings, Location, BflSettings), write back; like the composition root, it may import adapter settings
@@ -222,9 +226,10 @@ tests/
 ```
 
 Flows:
-- **Daily job** (shortly before the user's morning, in their time zone): `CurateDay`, then `RenderDayImages`.
-- **User opens today**: the route calls `CurateDay`, which is a fast read on a normal day and curates if the job did not run. It returns the day immediately and starts `RenderDayImages` in the background if images are missing. Images are fetched by `OutfitKey`; the UI shows a placeholder until one exists.
-- **User wants three new outfits**: `RerollDay`, then `RenderDayImages` in the background. Refused once something is worn.
+- **Daily job** (the OS scheduler, shortly before the user's morning): `outfit-planner render` runs `CurateDay`, then `RenderDayImages`, and exits as soon as the renders have started.
+- **Collector** (the OS scheduler, every minute or few): `outfit-planner collect` runs `CollectImages` and exits. With no render under way it reads one small file and stops.
+- **User opens today**: the route calls `CurateDay`, which is a fast read on a normal day and curates if the job did not run. It returns the day immediately and calls `RenderDayImages`, which only starts renders that are missing. Images are fetched by `OutfitKey`; the UI shows a placeholder until the collector has stored one.
+- **User wants three new outfits**: `RerollDay`, then `RenderDayImages`; the collector stores the images. Refused once something is worn.
 - **User picks an outfit**: `ChooseOutfit`. **User wore something else**: `RecordWornOutfit`. Either way, tomorrow's `CurateDay` sees `worn` and `rejected` through the suggestion repository.
 
 ## 7. Invariants and where they are enforced
@@ -251,6 +256,7 @@ Flows:
 - **Re-roll, keeping rejected outfits** (decided 2026-12-17). The user can ask for three new outfits until something is worn that day. Each re-roll adds a round; earlier rounds are kept and count against those outfits when learning taste.
 - **Record outfits worn outside the suggestions** (decided 2026-12-17). The user can record any valid outfit from the wardrobe as what they wore. It replaces the chosen suggestion as the day's taste and variety signal.
 - **Outfit images show the day's occasion and, if set, the user** (decided 2026-12-18). The scene of an outfit image follows the day's appointments, but only through the dress code the domain infers from them (no appointments: a neutral studio). Appointment titles and places never leave the app, so nothing private from the calendar goes to the image provider, and an outfit's image is reused across days with the same occasion. The user may set one photo of themselves; it becomes the first reference image, so the outfit is shown on them. Both are part of the image key.
+- **Image renders never block; the OS scheduler drives them** (decided 2026-12-18). The app will most likely run on low-end hardware (a small home server or single-board computer), so no process of ours stays in memory waiting for images, and nothing waits on a render. A FLUX render takes from seconds to minutes, so the image generator port is split in two: `start` submits and returns a job token at once, `check` asks once and returns the image or nothing yet. The renders under way are a file (`renders.json`), so they survive between processes. The operating system's scheduler runs two short commands: `render` once a day (curate the day and start its renders) and `collect` every few minutes (store what is ready). Both exit as soon as their work is done, so between runs the app uses no memory or CPU, and a reboot or a crash loses nothing. `collect` with no render under way reads one file and exits, so running it every minute costs next to nothing. Cron on Linux and macOS, Task Scheduler on Windows; `outfit-planner schedule` prints the entries, and the user installs them, so the app never changes their system behind their back. Rejected: a background thread or worker process that polls (it keeps a Python process resident and dies with it, losing its renders), and BFL's webhooks (they need a public HTTPS endpoint on the user's machine). Until an image is stored, a UI shows a placeholder.
 - **Item photos are required** (decided 2026-12-17). Every item has a photo, and the image adapter passes the photos to the model as reference images, so the generated outfit looks like the user's own clothes. This rules out text-only image models for the generator adapter.
 - **The curator suggests no accessories** (decided 2026-12-17). `RuleBasedCurator` builds its combinations without accessories, because no rule scores them and each accessory would multiply the number of combinations. The user can still record an outfit with accessories as what they wore.
 - **Curator settings in a file** (decided 2026-12-17). The curator's thresholds, weights and dress-code keywords are `CurationSettings`, injected at the composition root and read from a JSON settings file. JSON, because the standard library can both read and write it. Keyword lists in the file replace the default table whole, so a saved file loads back unchanged.
@@ -262,6 +268,6 @@ Flows:
 - **Tooling:** uv, pytest, ruff, pyright. Commands are in `AGENTS.md`.
 - **Weather: Open-Meteo.** No key. The adapter is configured with the user's coordinates and time zone and maps the daily forecast (min/max temperature, precipitation probability, wind, weather code) to `DailyWeather`.
 - **Appointments: ICS feed URL.** The adapter fetches the private iCal link, expands recurring events, and returns the day's events in the user's time zone. `dress_code` is `None` unless the event text marks it; the curator infers it otherwise.
-- **Outfit images: Black Forest Labs API, FLUX.2 [pro].** `POST /v1/flux-2-pro` on `https://api.bfl.ai` (or a regional endpoint) with the key in the `x-key` header. FLUX.2 [pro] accepts up to 8 reference images through the API (`input_image`, `input_image_2` … `input_image_8`; the playground allows more for [max]). The adapter sends the user's photo, when there is one, as image 1 and the item photos after it, base64-encoded, base layer first and accessories last. BFL bills input megapixels, so each photo is first shrunk with OpenCV to `reference_max_pixels` (1 MP by default; a photo within it that is already a JPEG or PNG goes unchanged, anything else is re-encoded as JPEG, turned upright by its EXIF orientation, with transparency laid on white). The request also carries `safety_tolerance` (2 by default, at most 5) and a `seed` derived from the rest of the request, so a retry of the same outfit renders the same way. The cost, input and output megapixels the submission reports are logged. The prompt names the person from image 1 (or one adult), the scene for the day's occasion, and each item by its category and name with the number of its reference image; colours and descriptions are left out, because the photos show them. If an outfit has more items than reference slots, the accessories past the limit are named in text only. The API runs asynchronously: the submission answers a `polling_url` (the docs require polling that URL, not a fixed one), which answers `Pending`, `Reasoning` or `Generating` until `Ready` with a `result.sample` URL on a `delivery.*.bfl.ai` host that expires after ten minutes; `Error`, `Request Moderated`, `Content Moderated`, `Task not found` and `No Card Generated` end the task without an image. FLUX.2 [pro] rewrites (upsamples) the prompt by default; the adapter turns that off (`disable_pup`), since the task is plain, unless `prompt_upsampling` is set. The adapter polls with a growing interval (0.5 s, ×1.5, at most 5 s, 120 s in all), waits out rate limits and server errors while polling (for as long as a `Retry-After` header asks, at most 60 s), and downloads the image at once; the key is sent only to BFL hosts over HTTPS (plain HTTP only to this machine, for a local stand-in), never to the sample URL, and a redirect to any other host loses it. Any failure is `ImageGenerationFailed`, which `RenderDayImages` leaves for the next run. Output is 768×1024 JPEG by default (width and height multiples of 16, at most 4 MP). The endpoint, model, number of reference images, size, format, prompt upsampling, timeouts, poll intervals and the scene for each dress code are `BflSettings`, read from the `imaging` section of `settings.json`; what the API fixes (its statuses, the 8-image and 4 MP limits) stays in code. Nothing outside the adapter sees BFL URLs. The API key is a secret given to the composition root, never stored in the repository. Sources: the API's OpenAPI schema (`https://api.bfl.ai/openapi.json`, `Flux2Inputs` and `StatusResponse`) and docs.bfl.ai (integration guide, errors, FLUX.2 image editing), checked 2026-12-17.
-- **JSON files and a command line first** (decided 2026-12-17). The user drives the app from a terminal with `outfit-planner`, an argparse CLI. The data lives in one folder, `$OUTFIT_PLANNER_HOME` or `~/.outfit-planner`: `settings.json`, `wardrobe.json` (one object keyed by item id), `days/YYYY-MM-DD.json` (one file per day), `photos/<sha256>.<ext>` and `user/<sha256>.<ext>` (the user's own photo, set with `outfit-planner me`). JSON, because the standard library reads and writes it and a single user needs no database server. Each write replaces a whole file at once, so a crash never leaves half a file. A `location` section in `settings.json` turns on the Open-Meteo forecast and sets the time zone of today. Appointments are unavailable until the ICS adapter exists, so the CLI curates without them. Images are not rendered from the CLI yet: the image generator exists, but no file-backed image store does.
+- **Outfit images: Black Forest Labs API, FLUX.2 [pro].** `POST /v1/flux-2-pro` on `https://api.bfl.ai` (or a regional endpoint) with the key in the `x-key` header. FLUX.2 [pro] accepts up to 8 reference images through the API (`input_image`, `input_image_2` … `input_image_8`; the playground allows more for [max]). The adapter sends the user's photo, when there is one, as image 1 and the item photos after it, base64-encoded, base layer first and accessories last. BFL bills input megapixels, so each photo is first shrunk with OpenCV to `reference_max_pixels` (1 MP by default; a photo within it that is already a JPEG or PNG goes unchanged, anything else is re-encoded as JPEG, turned upright by its EXIF orientation, with transparency laid on white). The request also carries `safety_tolerance` (2 by default, at most 5) and a `seed` derived from the rest of the request, so a retry of the same outfit renders the same way. The cost, input and output megapixels the submission reports are logged. The prompt names the person from image 1 (or one adult), the scene for the day's occasion, and each item by its category and name with the number of its reference image; colours and descriptions are left out, because the photos show them. If an outfit has more items than reference slots, the accessories past the limit are named in text only. The API runs asynchronously: the submission answers a `polling_url` (the docs require polling that URL, not a fixed one), which answers `Pending`, `Reasoning` or `Generating` until `Ready` with a `result.sample` URL on a `delivery.*.bfl.ai` host that expires after ten minutes; `Error`, `Request Moderated`, `Content Moderated`, `Task not found` and `No Card Generated` end the task without an image. FLUX.2 [pro] rewrites (upsamples) the prompt by default; the adapter turns that off (`disable_pup`), since the task is plain, unless `prompt_upsampling` is set. The adapter never waits: `start` submits and returns the polling URL as the job token, and `check` asks it once; `Ready` downloads the image at once, a rate limit, a server error or a lost answer while checking means "check again later", and any other status means it is still rendering. Rate limits and server errors at submission fail the start, which the next `render` retries. The key is checked against the job's URL too, so a stored job cannot send it elsewhere: The key is sent only to BFL hosts over HTTPS (plain HTTP only to this machine, for a local stand-in), never to the sample URL, and a redirect to any other host loses it. Any failure is `ImageGenerationFailed`: at start, `RenderDayImages` leaves the outfit for the next run; at check, `CollectImages` drops the job so the next `render` starts it again (a sample expires after ten minutes, so an image not collected in time is rendered anew). Output is 768×1024 JPEG by default (width and height multiples of 16, at most 4 MP). The endpoint, model, number of reference images, size, format, prompt upsampling, request timeout and the scene for each dress code are `BflSettings`, read from the `imaging` section of `settings.json`; what the API fixes (its statuses, the 8-image and 4 MP limits) stays in code. Nothing outside the adapter sees BFL URLs. The API key is a secret, never stored in the repository or in `settings.json`: the composition root reads it from the `BFL_API_KEY` environment variable or, because scheduled runs do not see the user's shell, from the file `bfl_api_key` in the data folder (to be kept readable by the user only). Without a key, `render` fails with a message saying so. Sources: the API's OpenAPI schema (`https://api.bfl.ai/openapi.json`, `Flux2Inputs` and `StatusResponse`) and docs.bfl.ai (integration guide, errors, FLUX.2 image editing), checked 2026-12-17.
+- **JSON files and a command line first** (decided 2026-12-17). The user drives the app from a terminal with `outfit-planner`, an argparse CLI. The data lives in one folder, `$OUTFIT_PLANNER_HOME` or `~/.outfit-planner`: `settings.json`, `wardrobe.json` (one object keyed by item id), `days/YYYY-MM-DD.json` (one file per day), `photos/<sha256>.<ext>`, `user/<sha256>.<ext>` (the user's own photo, set with `outfit-planner me`), `images/<outfit key>.<ext>` (the generated images), `renders.json` (the renders under way) and, optionally, `bfl_api_key`. JSON, because the standard library reads and writes it and a single user needs no database server. Each write replaces a whole file at once, so a crash never leaves half a file. A `location` section in `settings.json` turns on the Open-Meteo forecast and sets the time zone of today. Appointments are unavailable until the ICS adapter exists, so the CLI curates without them. `outfit-planner render` starts the day's images, `collect` stores the finished ones, `images` shows each outfit's image file or that it is pending, and `schedule` prints the scheduler entries that run `render` daily and `collect` every few minutes.
 - **Not decided yet, on purpose:** the web framework. The domain, the application layer and the outbound adapters above can be built and tested first with the in-memory fakes in `tests/fakes.py`.

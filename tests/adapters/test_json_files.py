@@ -6,13 +6,15 @@ import pytest
 
 from outfit_planner.adapters.outbound.persistence.json_files import (
     CorruptStore,
+    JsonRenderJobs,
     JsonSuggestions,
     JsonWardrobe,
 )
+from outfit_planner.application.ports import RenderJob
 from outfit_planner.domain.context import Appointment, DailyWeather
 from outfit_planner.domain.curation import RuleBasedCurator
 from outfit_planner.domain.errors import ItemNotFound
-from outfit_planner.domain.outfit import Outfit
+from outfit_planner.domain.outfit import Outfit, OutfitKey
 from outfit_planner.domain.suggestion import DailySuggestion
 from outfit_planner.domain.wardrobe import (
     Category,
@@ -188,6 +190,31 @@ def test_a_wardrobe_file_that_does_not_decode_is_corrupt(tmp_path: Path, text: s
 
     with pytest.raises(CorruptStore, match=r"wardrobe\.json"):
         JsonWardrobe(tmp_path / "wardrobe.json").active_items()
+
+
+def test_render_jobs_are_kept_until_removed(tmp_path: Path) -> None:
+    path = tmp_path / "renders.json"
+    JsonRenderJobs(path).put(OutfitKey("a"), RenderJob("https://api.bfl.ai/v1/get_result?id=1"))
+    JsonRenderJobs(path).put(OutfitKey("b"), RenderJob("https://api.bfl.ai/v1/get_result?id=2"))
+
+    JsonRenderJobs(path).remove(OutfitKey("a"))
+    JsonRenderJobs(path).remove(OutfitKey("unknown"))
+
+    assert JsonRenderJobs(path).pending() == {
+        OutfitKey("b"): RenderJob("https://api.bfl.ai/v1/get_result?id=2")
+    }
+
+
+def test_no_render_file_is_no_render_under_way(tmp_path: Path) -> None:
+    assert JsonRenderJobs(tmp_path / "renders.json").pending() == {}
+
+
+@pytest.mark.parametrize("text", ["[]", '{"a": 1}', "{"])
+def test_a_render_file_that_does_not_decode_is_corrupt(tmp_path: Path, text: str) -> None:
+    (tmp_path / "renders.json").write_text(text, encoding="utf-8")
+
+    with pytest.raises(CorruptStore, match=r"renders\.json"):
+        JsonRenderJobs(tmp_path / "renders.json").pending()
 
 
 def _on(day: DailySuggestion, offset: int) -> DailySuggestion:

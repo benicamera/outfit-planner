@@ -3,7 +3,9 @@
 The API is asynchronous: a POST to the model's endpoint answers `{"id", "polling_url"}`, the
 polling URL answers `{"status": "Pending"}` until it answers `{"status": "Ready", "result":
 {"sample": <url>}}`, and the sample URL is a signed link that expires after about ten minutes.
-So the adapter submits, polls and downloads the image at once; no BFL URL leaves this module.
+The adapter never waits for it: `start` submits and returns the polling URL as an opaque job
+token, and `check` asks once and downloads the image when it is ready. A scheduler calls
+`check` again later, so no process sleeps while BFL works.
 """
 
 from __future__ import annotations
@@ -13,7 +15,6 @@ import hashlib
 import http.client
 import json
 import logging
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -22,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import IO, cast
 
 from outfit_planner.adapters.outbound.imaging.shrink import shrink
-from outfit_planner.application.ports import Image, ImageGenerationFailed
+from outfit_planner.application.ports import Image, ImageGenerationFailed, RenderJob
 from outfit_planner.domain.errors import InvalidSettings
 from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode
 
@@ -36,8 +37,6 @@ MAX_IMAGE_BYTES = 32 * 1024 * 1024
 """A 4 MP PNG is at most about 16 MB, so anything bigger is not the image."""
 MAX_SAFETY_TOLERANCE = 5
 """The API takes 0 (strictest) to 6, but 6 only with an approved moderation policy."""
-MAX_RETRY_AFTER_S = 60
-"""A longer `Retry-After` is cut to this; the poll deadline still applies."""
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 """The only hosts the API key may go to over plain HTTP: a local stand-in for the API."""
 
@@ -101,10 +100,7 @@ class BflSettings:
     safety_tolerance: int = 2
     reference_max_pixels: int = 1024 * 1024
     """Each reference photo is shrunk to this many pixels: BFL bills input megapixels."""
-    timeout_s: float = 120
     request_timeout_s: float = 30
-    first_poll_s: float = 0.5
-    max_poll_s: float = 5
     scenes: Mapping[str, str] = field(default_factory=lambda: dict(DEFAULT_SCENES))
 
     def __post_init__(self) -> None:
@@ -128,14 +124,8 @@ class BflSettings:
             raise InvalidSettings(f"reference_max_pixels must be {64 * 64} to {MAX_PIXELS}")
         if self.output_format not in MEDIA_TYPES:
             raise InvalidSettings(f"output_format must be one of {sorted(MEDIA_TYPES)}")
-        times = (
-            self.timeout_s,
-            self.request_timeout_s,
-            self.first_poll_s,
-            self.max_poll_s,
-        )
-        if any(seconds <= 0 for seconds in times):
-            raise InvalidSettings("timeouts and poll intervals must be positive")
+        if self.request_timeout_s <= 0:
+            raise InvalidSettings("request_timeout_s must be positive")
         unknown = sorted(self.scenes.keys() - DEFAULT_SCENES.keys())
         if unknown:
             raise InvalidSettings(f"unknown scenes: {', '.join(unknown)}")
@@ -158,28 +148,21 @@ class BflFluxImageGenerator:
     """Satisfies `OutfitImageGenerator` with FLUX.2: the photo of the user, when there is one,
     and the item photos are the reference images."""
 
-    def __init__(
-        self,
-        api_key: str,
-        settings: BflSettings | None = None,
-        sleep: Callable[[float], None] = time.sleep,
-        monotonic: Callable[[], float] = time.monotonic,
-    ) -> None:
+    def __init__(self, api_key: str, settings: BflSettings | None = None) -> None:
         if not api_key:
             raise ValueError("a BFL API key is required")
         self.api_key = api_key
         self.settings = settings or BflSettings()
         self.base_url = self.settings.endpoint.rstrip("/")
-        self.sleep = sleep
-        self.monotonic = monotonic
         self.opener = urllib.request.build_opener(_KeyGuard(self._may_send_key))
 
-    def generate(
+    def start(
         self,
         items: Sequence[tuple[ClothingItem, Image]],
         occasion: DressCode | None = None,
         person: Image | None = None,
-    ) -> Image:
+    ) -> RenderJob:
+        """Submits the outfit and returns the task's polling URL as the job token."""
         if not items:
             raise ImageGenerationFailed("an outfit without items cannot be rendered")
         payload = self.payload(items, occasion, person)
@@ -195,8 +178,31 @@ class BflFluxImageGenerator:
         polling_url = submitted.get("polling_url")
         if not isinstance(polling_url, str) or not polling_url:
             raise ImageGenerationFailed("BFL accepted the task but sent no polling_url")
-        sample_url = self._poll(polling_url)
-        return self._download(sample_url)
+        if not self._may_send_key(polling_url):
+            raise ImageGenerationFailed(
+                f"BFL sent a polling_url on an unexpected host: {polling_url}"
+            )
+        return RenderJob(polling_url)
+
+    def check(self, job: RenderJob) -> Image | None:
+        """Asks once how the task is doing: the image when it is ready, None while it runs or
+        when BFL cannot answer right now. Raises `ImageGenerationFailed` when the task ended
+        without an image or is gone (its result expired), so it must be started again."""
+        if not self._may_send_key(job):
+            raise ImageGenerationFailed(f"not a BFL polling URL: {job}")
+        request = urllib.request.Request(job, headers=self._headers())
+        try:
+            answer = _object(_json(self._fetch(request, MAX_JSON_BYTES)), "the task")
+            if answer.get("status") == READY:
+                # the sample stays for ten minutes, so a failed download is tried next time
+                return self._download(_sample(answer))
+        except _Transient as error:
+            logger.info("BFL could not answer for now, checking again later: %s", error)
+            return None
+        status = answer.get("status")
+        if status in FAILED:
+            raise ImageGenerationFailed(f"BFL ended the task with {status}{_detail(answer)}")
+        return None
 
     def payload(
         self,
@@ -243,46 +249,6 @@ class BflFluxImageGenerator:
         )
         return _json(self._fetch(request, MAX_JSON_BYTES))
 
-    def _poll(self, polling_url: str) -> str:
-        """Polls until the task is ready and returns its sample URL."""
-        if not self._may_send_key(polling_url):
-            raise ImageGenerationFailed(
-                f"BFL sent a polling_url on an unexpected host: {polling_url}"
-            )
-        deadline = self.monotonic() + self.settings.timeout_s
-        delay = self.settings.first_poll_s
-        last = "no answer yet"
-        while True:
-            try:
-                answer = _object(
-                    _json(
-                        self._fetch(
-                            urllib.request.Request(polling_url, headers=self._headers()),
-                            MAX_JSON_BYTES,
-                        )
-                    ),
-                    "the task",
-                )
-            except _Transient as error:
-                last = str(error)
-                wait = max(delay, error.retry_after or 0)
-            else:
-                wait = delay
-                status = answer.get("status")
-                if status == READY:
-                    return _sample(answer)
-                if status in FAILED:
-                    raise ImageGenerationFailed(
-                        f"BFL ended the task with {status}{_detail(answer)}"
-                    )
-                last = f"status {status!r}"
-            if self.monotonic() + wait > deadline:
-                raise ImageGenerationFailed(
-                    f"BFL did not finish within {self.settings.timeout_s} s ({last})"
-                )
-            self.sleep(wait)
-            delay = min(delay * 1.5, self.settings.max_poll_s)
-
     def _download(self, url: str) -> Image:
         """Fetches the signed sample URL, without the API key: it needs none."""
         scheme = urllib.parse.urlsplit(url).scheme
@@ -295,10 +261,13 @@ class BflFluxImageGenerator:
             ) as response:
                 data = _read_limited(response, MAX_IMAGE_BYTES)
                 sent_type = response.headers.get_content_type()
+        except urllib.error.HTTPError as error:
+            message = f"the rendered image could not be downloaded: {error}"
+            if error.code == 429 or error.code >= 500:
+                raise _Transient(message) from error
+            raise ImageGenerationFailed(message) from error
         except (OSError, http.client.HTTPException) as error:
-            raise ImageGenerationFailed(
-                f"the rendered image could not be downloaded: {error}"
-            ) from error
+            raise _Transient(f"the rendered image could not be downloaded: {error}") from error
         if data is None:
             raise ImageGenerationFailed(f"the rendered image is over {MAX_IMAGE_BYTES} bytes")
         if not data:
@@ -311,8 +280,8 @@ class BflFluxImageGenerator:
         return Image(data, media_type)
 
     def _fetch(self, request: urllib.request.Request, limit: int) -> bytes:
-        """The body of a BFL API answer. Rate limits and server errors raise `_Transient`,
-        which polling tolerates; a submission turns every failure into `ImageGenerationFailed`.
+        """The body of a BFL API answer. Rate limits, server errors and lost connections raise
+        `_Transient`, which `check` takes as "ask again later"; a submission fails on them.
         Redirects are followed through `_KeyGuard`, so the key stays on BFL hosts."""
         try:
             with self.opener.open(request, timeout=self.settings.request_timeout_s) as response:
@@ -320,7 +289,7 @@ class BflFluxImageGenerator:
         except urllib.error.HTTPError as error:
             message = f"BFL answered {error.code}: {_reason(error)}"
             if error.code == 429 or error.code >= 500:
-                raise _Transient(message, _retry_after(error)) from error
+                raise _Transient(message) from error
             raise ImageGenerationFailed(message) from error
         except (OSError, http.client.HTTPException) as error:
             raise _Transient(f"BFL is unreachable: {error}") from error
@@ -343,12 +312,7 @@ class BflFluxImageGenerator:
 
 
 class _Transient(ImageGenerationFailed):
-    """A failure that may pass: a rate limit, a server error or a lost connection, with the
-    seconds the server asked to wait, if it did."""
-
-    def __init__(self, message: str, retry_after: float | None = None) -> None:
-        super().__init__(message)
-        self.retry_after = retry_after
+    """A failure that may pass: a rate limit, a server error or a lost connection."""
 
 
 class _KeyGuard(urllib.request.HTTPRedirectHandler):
@@ -416,15 +380,6 @@ def _seed(body: Mapping[str, object]) -> int:
     """A seed from the request's content, within the range of a signed 32-bit integer."""
     digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).digest()
     return int.from_bytes(digest[:4]) & 0x7FFFFFFF
-
-
-def _retry_after(error: urllib.error.HTTPError) -> float | None:
-    """The seconds of a `Retry-After` header; a date or nonsense counts as none."""
-    try:
-        seconds = float(error.headers.get("Retry-After", ""))
-    except ValueError:
-        return None
-    return min(seconds, MAX_RETRY_AFTER_S) if seconds >= 0 else None
 
 
 def _base64(image: Image) -> str:

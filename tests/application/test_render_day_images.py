@@ -4,7 +4,14 @@ import pytest
 
 from outfit_planner.application.curate_day import CurateDay
 from outfit_planner.application.ports import Image
-from outfit_planner.application.render_day_images import GetOutfitImage, RenderDayImages
+from outfit_planner.application.render_day_images import (
+    Collected,
+    CollectImages,
+    GetOutfitImage,
+    PlanDayRenders,
+    RenderDayImages,
+    Started,
+)
 from outfit_planner.domain.context import Appointment
 from outfit_planner.domain.errors import DayNotFound
 from outfit_planner.domain.outfit import OutfitKey, outfit_key
@@ -14,6 +21,7 @@ from tests.fakes import (
     FakeImageGenerator,
     InMemoryImageStore,
     InMemoryPhotoStore,
+    InMemoryRenderJobs,
     InMemorySuggestions,
     InMemoryUserPhoto,
     InMemoryWardrobe,
@@ -37,6 +45,7 @@ class World:
         self.generator = FakeImageGenerator()
         self.images = InMemoryImageStore()
         self.user_photo = InMemoryUserPhoto()
+        self.jobs = InMemoryRenderJobs()
         CurateDay(
             self.wardrobe,
             self.suggestions,
@@ -53,15 +62,17 @@ class World:
             for i in items
         ]
 
+    def start(self, day: date = DAY) -> Started:
+        plan = PlanDayRenders(self.wardrobe, self.suggestions, self.user_photo)
+        return RenderDayImages(plan, self.photos, self.generator, self.images, self.jobs)(day)
+
+    def collect(self) -> Collected:
+        return CollectImages(self.generator, self.images, self.jobs)()
+
     def render(self, day: date = DAY) -> None:
-        RenderDayImages(
-            self.wardrobe,
-            self.suggestions,
-            self.photos,
-            self.generator,
-            self.images,
-            self.user_photo,
-        )(day)
+        """One run of the daily job followed by one run of the collector."""
+        self.start(day)
+        self.collect()
 
     def key(
         self,
@@ -169,3 +180,56 @@ def test_a_new_user_photo_renders_the_outfits_again() -> None:
     world.render()
 
     assert len(world.generator.received) == 6
+
+
+def test_starting_returns_before_any_image_exists() -> None:
+    world = World()
+    world.generator.checks_needed = 3
+
+    started = world.start()
+
+    assert started == Started(3, [])
+    assert world.images.images == {}
+    assert set(world.jobs.jobs) == {world.key(A), world.key(B), world.key(C)}
+
+
+def test_each_collect_asks_once_and_stores_what_is_ready() -> None:
+    world = World()
+    world.generator.checks_needed = 2
+    world.start()
+
+    first = world.collect()
+    second = world.collect()
+
+    assert first == Collected(stored=0, failed=0, pending=3)
+    assert second == Collected(stored=3, failed=0, pending=0)
+    assert world.jobs.jobs == {}
+    assert set(world.images.images) == {world.key(A), world.key(B), world.key(C)}
+
+
+def test_collecting_with_nothing_under_way_does_nothing() -> None:
+    world = World()
+
+    assert world.collect() == Collected(0, 0, 0)
+    assert world.generator.checks == {}
+
+
+def test_a_render_under_way_is_not_started_twice() -> None:
+    world = World()
+    world.generator.checks_needed = 5
+    world.start()
+
+    again = world.start()
+
+    assert again == Started(0, [])
+    assert len(world.generator.received) == 3
+
+
+def test_a_render_that_does_not_start_is_reported_and_left_for_the_next_run() -> None:
+    world = World()
+    world.generator.refused = {frozenset(C)}
+
+    started = world.start()
+
+    assert started == Started(2, ["model refused"])
+    assert world.key(C) not in world.jobs.jobs

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Protocol
+from typing import NewType, Protocol
 
 from outfit_planner.domain.context import Appointment, CurationContext, DailyWeather
 from outfit_planner.domain.outfit import OutfitKey
@@ -67,18 +67,41 @@ class OutfitCurator(Protocol):
         ...
 
 
+RenderJob = NewType("RenderJob", str)
+"""A started image render, as the generator names it. Opaque outside the generator."""
+
+
 class OutfitImageGenerator(Protocol):
-    def generate(
+    """Renders an outfit in two steps, so nothing waits while the model works: `start`
+    submits and returns at once, and `check` asks once whether the image is ready."""
+
+    def start(
         self,
         items: Sequence[tuple[ClothingItem, Image]],
         occasion: DressCode | None = None,
         person: Image | None = None,
-    ) -> Image:
-        """Renders the outfit from its items and their photos, worn by the person in `person`
-        when there is a photo of them, in a scene that suits `occasion` (the dress code the
-        day's appointments ask for; `None` when there are none). Raises
+    ) -> RenderJob:
+        """Starts rendering the outfit from its items and their photos, worn by the person in
+        `person` when there is a photo of them, in a scene that suits `occasion` (the dress
+        code the day's appointments ask for; `None` when there are none). Raises
         `ImageGenerationFailed`."""
         ...
+
+    def check(self, job: RenderJob) -> Image | None:
+        """The image once it is ready, None while it is still being rendered. Raises
+        `ImageGenerationFailed` when the job ended without an image, so it must be started
+        again."""
+        ...
+
+
+class RenderJobs(Protocol):
+    """The renders that were started and not yet collected, by the key of their image."""
+
+    def pending(self) -> dict[OutfitKey, RenderJob]: ...
+
+    def put(self, key: OutfitKey, job: RenderJob) -> None: ...
+
+    def remove(self, key: OutfitKey) -> None: ...
 
 
 class ImageStore(Protocol):

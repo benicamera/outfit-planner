@@ -1,11 +1,15 @@
+import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pytest
 
 from outfit_planner.adapters.inbound.cli.main import main
+from tests.adapters.fake_bfl import API_KEY, FakeBfl, running
 
 DAY = "2026-12-17"
 SHORT = 8
@@ -21,6 +25,13 @@ WARDROBE = [
     ("coat", "outerwear", "4", "--waterproof"),
 ]
 """Two tops, two bottoms, a dress, two shoes, a coat, as in `tests.builders.wardrobe`."""
+
+
+def _png(shade: int) -> bytes:
+    """A small real PNG, so that reference photos can be shrunk before they are sent."""
+    ok, data = cv2.imencode(".png", np.full((8, 8, 3), shade * 16, dtype=np.uint8))
+    assert ok
+    return data.tobytes()
 
 
 @dataclass(frozen=True)
@@ -52,9 +63,9 @@ def cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Cli:
 def ids(cli: Cli, tmp_path: Path) -> dict[str, str]:
     """Adds the wardrobe and returns each item's id by name."""
     added: dict[str, str] = {}
-    for name, category, warmth, *flags in WARDROBE:
+    for number, (name, category, warmth, *flags) in enumerate(WARDROBE):
         photo = tmp_path / f"{name}.png"
-        photo.write_bytes(PNG + name.encode())
+        photo.write_bytes(_png(number))
         result = cli(
             "add", name, "--category", category, "--warmth", warmth, "--dress-code", "casual",
             "--photo", str(photo), *flags,
@@ -306,3 +317,95 @@ def test_me_refuses_a_file_that_is_not_an_image(cli: Cli, tmp_path: Path) -> Non
 
     assert result.code == 1
     assert "not an image" in result.err
+
+
+@pytest.fixture
+def bfl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeBfl]:
+    """A fake BFL API that the app's settings point at, with its key in the environment."""
+    monkeypatch.setenv("no_proxy", "*")
+    monkeypatch.setenv("BFL_API_KEY", API_KEY)
+    with running() as fake:
+        settings = tmp_path / "data" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({"imaging": {"endpoint": fake.base_url}}))
+        yield fake
+
+
+def test_render_starts_the_images_and_collect_stores_them(
+    cli: Cli, ids: dict[str, str], bfl: FakeBfl
+) -> None:
+    bfl.statuses = ["Pending"] * 3 + ["Ready"]  # one answer per check, shared by the jobs
+
+    started = cli("render", "--date", DAY)
+    before = cli("images", "--date", DAY)
+    first = cli("collect")
+    second = cli("collect")
+    after = cli("images", "--date", DAY)
+
+    assert (started.code, started.err) == (0, "")
+    assert started.out.startswith(f"started 3 image render(s) for {DAY}")
+    assert before.out.count("pending, rendering") == 3
+    assert (first.code, first.out) == (0, "")
+    assert second.out.strip() == "3 image(s) stored, 0 failed, 0 still rendering"
+    assert after.out.count(".jpg") == 3
+    assert "pending" not in after.out
+    assert len(bfl.submitted) == 3
+
+
+def test_render_again_does_not_start_what_is_under_way(
+    cli: Cli, ids: dict[str, str], bfl: FakeBfl
+) -> None:
+    cli("render", "--date", DAY)
+
+    again = cli("render", "--date", DAY)
+
+    assert again.out.startswith("started 0 image render(s)")
+    assert len(bfl.submitted) == 3
+
+
+def test_render_without_an_api_key_is_an_error(
+    cli: Cli, ids: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("BFL_API_KEY", raising=False)
+
+    result = cli("render", "--date", DAY)
+    images = cli("images", "--date", DAY)
+
+    assert result.code == 1
+    assert "no BFL API key" in result.err
+    assert images.out.count("pending, not started: run `render`") == 3
+
+
+def test_the_api_key_file_in_the_data_folder_is_read(
+    cli: Cli, ids: dict[str, str], bfl: FakeBfl, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("BFL_API_KEY")
+    (tmp_path / "data" / "bfl_api_key").write_text(API_KEY + "\n")
+
+    result = cli("render", "--date", DAY)
+
+    assert result.code == 0
+    assert set(bfl.poll_keys) <= {API_KEY}
+    assert len(bfl.submitted) == 3
+
+
+def test_collect_with_nothing_rendering_prints_nothing(cli: Cli) -> None:
+    result = cli("collect")
+
+    assert (result.code, result.out, result.err) == (0, "", "")
+
+
+def test_schedule_prints_the_entries_for_this_system(cli: Cli) -> None:
+    result = cli("schedule", "--at", "07:15", "--every", "5")
+
+    assert result.code == 0
+    assert "render" in result.out
+    assert "collect" in result.out
+
+
+@pytest.mark.parametrize("value", ["7", "25:00", "07:60", "noon"])
+def test_schedule_refuses_a_time_that_is_not_hh_mm(cli: Cli, value: str) -> None:
+    with pytest.raises(SystemExit) as exit_:
+        cli("schedule", "--at", value)
+
+    assert exit_.value.code == 2

@@ -17,6 +17,7 @@ from outfit_planner.adapters.inbound.cli.format import (
     format_weather,
     item_order,
 )
+from outfit_planner.adapters.inbound.cli.schedule import schedule_entries
 from outfit_planner.adapters.outbound.persistence.json_files import CorruptStore
 from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.ports import Image, SourceUnavailable, WardrobeRepository
@@ -44,7 +45,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         with folder_lock(args.data_dir):
-            print(args.run(build_app(args.data_dir), args))
+            text = args.run(build_app(args.data_dir), args)
+        if text:
+            print(text)
     except DayNotFound as error:
         print(f"error: {error} has no outfits yet, run `today` first", file=sys.stderr)
         return 1
@@ -113,9 +116,58 @@ def _wash(app: App, args: argparse.Namespace) -> str:
 # Arguments, parsed at the boundary.
 
 
+def _render(app: App, args: argparse.Namespace) -> str:
+    day = app.curate_day(_day(app, args.date)).day
+    result = app.render_day_images(day)
+    if result.failures and not result.started:
+        raise CliError(f"no image render started: {result.failures[0]}")
+    lines = [f"started {result.started} image render(s) for {day}; `collect` stores them"]
+    lines += [f"not started: {failure}" for failure in result.failures]
+    return "\n".join(lines)
+
+
+def _collect(app: App, args: argparse.Namespace) -> str:
+    """Says nothing when nothing changed, so a scheduler that mails output stays quiet."""
+    done = app.collect_images()
+    if not (done.stored or done.failed):
+        return ""
+    return f"{done.stored} image(s) stored, {done.failed} failed, {done.pending} still rendering"
+
+
+def _images(app: App, args: argparse.Namespace) -> str:
+    renders = app.plan_day_renders(_day(app, args.date))
+    pending = app.render_jobs.pending()
+    lines: list[str] = []
+    for number, render in enumerate(renders.outfits, start=1):
+        names = ", ".join(item.details.name for item in sorted(render.items, key=item_order))
+        path = app.images.path(render.key)
+        if path is not None:
+            state = str(path)
+        elif render.key in pending:
+            state = "pending, rendering"
+        else:
+            state = "pending, not started: run `render`"
+        lines.append(f"{number}. {names}: {state}")
+    return "\n".join(lines)
+
+
+def _schedule(app: App, args: argparse.Namespace) -> str:
+    return schedule_entries(args.data_dir, args.at, args.every, sys.platform)
+
+
 def _me(app: App, args: argparse.Namespace) -> str:
     app.set_user_photo(_photo(args.photo))
     return "outfit images will show you wearing each outfit"
+
+
+def _clock_time(text: str) -> str:
+    try:
+        hour, minute = (int(part) for part in text.split(":"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a time such as 06:30") from None
+    if not (0 <= hour < 24 and 0 <= minute < 60):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a time such as 06:30")
+    return f"{hour:02d}:{minute:02d}"
 
 
 def _day(app: App, text: str | None) -> date:
@@ -232,6 +284,23 @@ def _parser() -> argparse.ArgumentParser:
     retire.add_argument("item", metavar="ITEM", help="an item id or its prefix")
     wash = command("wash", _wash, "wash an item by hand", dated)
     wash.add_argument("item", metavar="ITEM", help="an item id or its prefix")
+    command(
+        "render", _render, "start rendering the day's outfit images, curating it if needed", dated
+    )
+    command("collect", _collect, "store the outfit images that are ready; quiet if none")
+    command("images", _images, "show each outfit's image file, or that it is pending", dated)
+    schedule = command("schedule", _schedule, "print the OS scheduler entries for the daily job")
+    schedule.add_argument(
+        "--at", type=_clock_time, default="06:30", help="when to curate and render (HH:MM)"
+    )
+    schedule.add_argument(
+        "--every",
+        type=int,
+        default=1,
+        choices=range(1, 60),
+        metavar="MINUTES",
+        help="how often to collect finished images (default: every minute)",
+    )
     me = command("me", _me, "set a photo of you, which outfit images show wearing the outfit")
     me.add_argument("photo", type=Path, help="an image file of you, ideally full-body")
     return parser

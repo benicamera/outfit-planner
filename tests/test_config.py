@@ -96,7 +96,7 @@ def test_whole_numbers_are_accepted_for_weights() -> None:
         {"imaging": {"width": True}},
         {"imaging": {"width": 770}},
         {"imaging": {"prompt_upsampling": "yes"}},
-        {"imaging": {"timeout_s": "slow"}},
+        {"imaging": {"request_timeout_s": "slow"}},
         {"imaging": {"max_references": 9}},
         {"imaging": {"scenes": {"business": 1}}},
         {"imaging": {"scenes": {"party": "on a dance floor"}}},
@@ -144,7 +144,7 @@ def test_the_imaging_section_is_read() -> None:
             "max_references": 6,
             "width": 1024,
             "prompt_upsampling": True,
-            "timeout_s": 60,
+            "request_timeout_s": 60,
             "scenes": {"business": "in a glass meeting room"},
         }
     }
@@ -155,7 +155,7 @@ def test_the_imaging_section_is_read() -> None:
         max_references=6,
         width=1024,
         prompt_upsampling=True,
-        timeout_s=60.0,
+        request_timeout_s=60.0,
         scenes={"business": "in a glass meeting room"},
     )
 

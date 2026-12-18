@@ -46,6 +46,8 @@ class FakeBfl:
     """Replaces the normal submit answer, e.g. a 402 or 422."""
     poll_replies: list[Reply] = field(default_factory=list[Reply])
     """Answers used, in order, before the scripted statuses: e.g. a 429 or a 503."""
+    download_replies: list[Reply] = field(default_factory=list[Reply])
+    """Answers used, in order, before the image is served: e.g. a 503."""
     poll_extra: dict[str, object] = field(default_factory=dict[str, object])
     """Fields added to every poll answer, e.g. an error message."""
     submit_extra: dict[str, object] = field(default_factory=dict[str, object])
@@ -111,6 +113,8 @@ def running() -> Generator[FakeBfl]:
                 return self._send(reply(200, fake.ready_answer()))
             if path.path.startswith("/delivery/"):
                 fake.download_keys.append(self.headers.get("x-key"))
+                if fake.download_replies:
+                    return self._send(fake.download_replies.pop(0))
                 return self._send(Reply(200, fake.image, fake.image_type))
             self._send(reply(404, {"detail": "Not Found"}))
 
