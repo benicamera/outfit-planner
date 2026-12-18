@@ -1,5 +1,6 @@
 // While a picture is being drawn, asks the server every ten seconds which of today's pictures
-// are ready and shows each one as it arrives. Without JavaScript a reload shows them.
+// are ready and shows each one as it arrives. Without JavaScript a reload shows them, and
+// forms that ask for confirmation are sent without asking.
 (() => {
   const EVERY_MS = 10000;
   const MAX_CHECKS = 90;
@@ -41,4 +42,10 @@
   }
 
   if (rendering().length) setTimeout(check, EVERY_MS);
+
+  // A form that cannot be undone, such as retiring an item, asks first.
+  document.addEventListener('submit', (event) => {
+    const question = event.target.dataset.confirm;
+    if (question && !window.confirm(question)) event.preventDefault();
+  });
 })();
