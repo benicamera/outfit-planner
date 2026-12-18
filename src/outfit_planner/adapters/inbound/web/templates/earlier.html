@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Earlier outfits{% endblock %}
+{% block main %}
+<div class="page">
+<h1>Earlier outfits today</h1>
+<p class="lead">You asked for new outfits after these. You can still wear one of them.</p>
+{% if view.earlier %}
+<ul class="earlier">
+{% for items in view.earlier %}
+<li>
+<div class="photos">{% for item in items[:4] %}<img src="{{ url_for('photo', ref=item.photo) }}" alt="">{% endfor %}</div>
+<div class="earlier-text">
+<p>{{ items|names }}</p>
+<form method="post" action="{{ url_for('record_wore') }}">
+{% for item in items %}<input type="hidden" name="item" value="{{ item.id }}">{% endfor %}
+<button class="text-button">Wear this</button>
+</form>
+</div>
+</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>There are no earlier outfits today.</p>
+{% endif %}
+<p><a href="{{ url_for('today') }}">Back to today</a></p>
+</div>
+{% endblock %}
