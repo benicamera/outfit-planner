@@ -15,6 +15,9 @@ from numpy.typing import NDArray
 from outfit_planner.application.ports import Image, ImageGenerationFailed
 
 SENT_AS_IS = frozenset({"image/jpeg", "image/png"})
+# The formats `shrink` can decode (OpenCV's default build). A photo of any other type, such as
+# AVIF, HEIC or GIF, would only fail when its outfit is rendered, so it is refused up front.
+READABLE = SENT_AS_IS | {"image/webp", "image/bmp", "image/tiff"}
 JPEG_QUALITY = 90
 
 

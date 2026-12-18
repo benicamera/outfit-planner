@@ -18,6 +18,7 @@ from outfit_planner.adapters.inbound.cli.format import (
     item_order,
 )
 from outfit_planner.adapters.inbound.cli.schedule import schedule_entries
+from outfit_planner.adapters.outbound.imaging.shrink import READABLE
 from outfit_planner.adapters.outbound.persistence.json_files import CorruptStore
 from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.ports import Image, SourceUnavailable, WardrobeRepository
@@ -211,6 +212,9 @@ def _photo(path: Path) -> Image:
     media_type, _ = mimetypes.guess_type(path.name)
     if media_type is None or not media_type.startswith("image/"):
         raise CliError(f"{path} is not an image file")
+    if media_type not in READABLE:
+        supported = ", ".join(sorted(t.removeprefix("image/") for t in READABLE))
+        raise CliError(f"{path} is {media_type}, which cannot be used; supported: {supported}")
     try:
         return Image(path.read_bytes(), media_type)
     except OSError as error:
