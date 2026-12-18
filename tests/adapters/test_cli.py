@@ -319,6 +319,17 @@ def test_me_refuses_a_file_that_is_not_an_image(cli: Cli, tmp_path: Path) -> Non
     assert "not an image" in result.err
 
 
+def test_add_refuses_a_photo_format_the_renderer_cannot_read(cli: Cli, tmp_path: Path) -> None:
+    photo = tmp_path / "shirt.avif"
+    photo.write_bytes(b"avif")
+
+    result = cli("me", str(photo))
+
+    assert result.code == 1
+    assert "image/avif" in result.err
+    assert not (tmp_path / "data" / "user").exists()
+
+
 @pytest.fixture
 def bfl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeBfl]:
     """A fake BFL API that the app's settings point at, with its key in the environment."""
