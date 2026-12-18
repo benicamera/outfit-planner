@@ -10,7 +10,14 @@ from outfit_planner.application.ports import (
     UserPhotoStore,
     WardrobeRepository,
 )
-from outfit_planner.domain.wardrobe import ClothingItem, ItemDetails, ItemId, PhotoRef
+from outfit_planner.domain.wardrobe import Category, ClothingItem, ItemDetails, ItemId, PhotoRef
+
+CATEGORY_ORDER = {category: rank for rank, category in enumerate(Category)}
+
+
+def item_order(item: ClothingItem) -> tuple[int, str]:
+    """The order a UI lists items in: by category as `Category` lists them, then by name."""
+    return (CATEGORY_ORDER[item.category], item.details.name)
 
 
 @dataclass(frozen=True)

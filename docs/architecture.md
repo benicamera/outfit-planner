@@ -58,6 +58,7 @@ flowchart LR
         worn["RecordWornOutfit"]
         wardrobeuc["Add / Revise / Retire item"]
         getimg["GetOutfitImage"]
+        views["GetDayView"]
     end
 
     subgraph domain["Domain (standard library only)"]
@@ -90,7 +91,7 @@ flowchart LR
     end
 
     cli --> curate & reroll & render & collect & choose & worn & wardrobeuc
-    web --> curate & reroll & render & choose & worn & wardrobeuc & getimg
+    web --> curate & reroll & render & choose & worn & wardrobeuc & getimg & views
     scheduler -- "runs the CLI" --> cli
 
     app --> domain
@@ -197,15 +198,14 @@ Use cases, one class each, with their dependencies passed in at construction:
 | SetUserPhoto | photo → its hash | Sets the photo of the user that outfit images show wearing each outfit. |
 | WashItem | item id, date → item | Washes the item by hand on that day. It is in the wash from that day for its cycle's days. An item without a wash cycle cannot be washed. |
 | GetOutfitImage | outfit key → image or nothing | For the UI to show an image or a placeholder. |
-
-The view the UI needs for a day (current outfits with their items and keys, the chosen or other worn outfit, weather, appointments) is assembled from the day plus the wardrobe. If that becomes repetitive, add a read-only GetDayView use case rather than putting the joining in the routes.
+| GetDayView | date → the day's view | Read-only, for the UI, so routes do no joining. Each outfit of the current round with its items, image key, image state (ready, rendering or waiting for a render) and whether it is worn; an outfit worn that was not one of them; the weather, the appointments, the earlier rounds and whether a re-roll is allowed. Fails if the day was not curated. |
 
 ## 6. Adapters and composition root
 
 ```
 src/outfit_planner/
   domain/            wardrobe.py outfit.py context.py suggestion.py curation.py errors.py
-  application/       ports.py curate_day.py reroll_day.py render_day_images.py wear.py wardrobe.py
+  application/       ports.py curate_day.py reroll_day.py render_day_images.py wear.py wardrobe.py day_view.py
   adapters/
     inbound/
       cli/           the `outfit-planner` command: today, reroll, choose, wore, weather, items, add, retire, wash, me, render, collect, images, schedule (schedule.py prints the OS scheduler entries)
