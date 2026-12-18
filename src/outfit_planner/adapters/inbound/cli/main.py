@@ -15,13 +15,13 @@ from outfit_planner.adapters.inbound.cli.format import (
     format_day,
     format_item,
     format_weather,
-    item_order,
 )
 from outfit_planner.adapters.inbound.cli.schedule import schedule_entries
 from outfit_planner.adapters.outbound.imaging.shrink import READABLE
 from outfit_planner.adapters.outbound.persistence.json_files import CorruptStore
 from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.ports import Image, SourceUnavailable, WardrobeRepository
+from outfit_planner.application.wardrobe import item_order
 from outfit_planner.bootstrap import App, build_app
 from outfit_planner.domain.errors import DayNotFound, DomainError, ItemNotFound
 from outfit_planner.domain.suggestion import OUTFITS_PER_ROUND, DailySuggestion

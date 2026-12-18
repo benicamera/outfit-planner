@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from outfit_planner.application.wardrobe import item_order
 from outfit_planner.domain.context import Appointment, DailyWeather
 from outfit_planner.domain.outfit import Outfit
 from outfit_planner.domain.suggestion import DailySuggestion
-from outfit_planner.domain.wardrobe import Category, ClothingItem, ItemId
+from outfit_planner.domain.wardrobe import ClothingItem, ItemId
 
 SHORT_ID = 8
-CATEGORY_ORDER = {category: rank for rank, category in enumerate(Category)}
 
 
 def format_day(day: DailySuggestion, items: Mapping[ItemId, ClothingItem]) -> str:
@@ -54,7 +54,3 @@ def format_item(item: ClothingItem) -> str:
     codes = ", ".join(code.name.lower() for code in sorted(details.dress_codes))
     short = item.id[:SHORT_ID]
     return f"{short}  {item.category.value:<9}  {details.name}  warmth {details.warmth}  {codes}"
-
-
-def item_order(item: ClothingItem) -> tuple[int, str]:
-    return (CATEGORY_ORDER[item.category], item.details.name)
