@@ -295,7 +295,7 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
 
     @web.get("/images/<key>")
     def image(key: str) -> Response:
-        found = app.images.get(OutfitKey(key)) if HASH.fullmatch(key) else None
+        found = app.outfit_image(OutfitKey(key)) if HASH.fullmatch(key) else None
         if found is None:
             abort(404)
         return _immutable(found)

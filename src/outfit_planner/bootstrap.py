@@ -34,6 +34,7 @@ from outfit_planner.application.ports import (
 )
 from outfit_planner.application.render_day_images import (
     CollectImages,
+    GetOutfitImage,
     PlanDayRenders,
     RenderDayImages,
 )
@@ -69,6 +70,7 @@ class App:
     plan_day_renders: PlanDayRenders
     render_day_images: RenderDayImages
     collect_images: CollectImages
+    outfit_image: GetOutfitImage
     day_view: GetDayView
     wardrobe_view: GetWardrobeView
     images: FileImageStore
@@ -121,6 +123,7 @@ def build_app(data_dir: Path) -> App:
         plan_day_renders=plan,
         render_day_images=RenderDayImages(plan, photos, generator, images, jobs),
         collect_images=CollectImages(generator, images, jobs),
+        outfit_image=GetOutfitImage(images),
         day_view=GetDayView(plan, suggestions, wardrobe, images, jobs),
         wardrobe_view=GetWardrobeView(wardrobe, suggestions),
         images=images,
