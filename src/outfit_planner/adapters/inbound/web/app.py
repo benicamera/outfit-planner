@@ -64,6 +64,8 @@ LOOPBACK = ["localhost", "127.0.0.1", "::1"]
 """The host names a browser on this machine uses. Requests naming any other host are refused,
 so a web page cannot reach the app through a domain name that points at this machine."""
 WILDCARDS = {"", "0.0.0.0", "::"}
+OTHER_SITES = {"cross-site", "same-site"}
+"""Sec-Fetch-Site values of a request another site started (same-site: another port here)."""
 HASH = re.compile(r"[0-9a-f]{64}")
 ITEM_ID = re.compile(r"[0-9a-f]{32}")
 MAX_UPLOAD = 32 * 1024 * 1024
@@ -150,7 +152,13 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
 
     @web.before_request
     def same_origin() -> None:
-        """Refuses a form sent from another site: a browser names the page it came from."""
+        """Refuses what another site asks of the app behind the user's back. Opening Today
+        curates the day and starts paid renders, so a picture or script on another site
+        must not load it; a link the user follows to the app is still answered. A browser
+        says where a request comes from in Sec-Fetch-Site, and names the page a form was
+        sent from."""
+        if request.headers.get("Sec-Fetch-Site") in OTHER_SITES and not _followed_link():
+            abort(403)
         if request.method == "POST":
             source = request.headers.get("Origin") or request.headers.get("Referer") or ""
             if urlsplit(source).netloc != request.host:
@@ -310,6 +318,17 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
             abort(404)
 
     return web
+
+
+def _followed_link() -> bool:
+    """Whether the request opens a page in a tab, as following a link does, and not a
+    picture, script, form or frame that another page loads without the user seeing it."""
+    headers = request.headers
+    return (
+        request.method == "GET"
+        and headers.get("Sec-Fetch-Mode") == "navigate"
+        and headers.get("Sec-Fetch-Dest") == "document"
+    )
 
 
 def _start_renders(app: App, day: date) -> None:
