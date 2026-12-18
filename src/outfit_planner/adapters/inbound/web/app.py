@@ -14,8 +14,10 @@ import secrets
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from flask import Flask, Response, abort, render_template, request
+from flask import Flask, abort, flash, redirect, render_template, request, url_for
+from werkzeug import Response
 from werkzeug.serving import run_simple
 
 from outfit_planner.adapters.inbound.web.format import (
@@ -29,10 +31,17 @@ from outfit_planner.adapters.inbound.web.format import (
 from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.day_view import DayView, ImageState
 from outfit_planner.application.ports import Image, ImageGenerationFailed
+from outfit_planner.application.wardrobe import item_order
 from outfit_planner.bootstrap import App, build_app
-from outfit_planner.domain.errors import NotEnoughOutfits
+from outfit_planner.domain.errors import (
+    AlreadyWorn,
+    DayNotFound,
+    DomainError,
+    ItemNotFound,
+    NotEnoughOutfits,
+)
 from outfit_planner.domain.outfit import OutfitKey
-from outfit_planner.domain.wardrobe import PhotoRef
+from outfit_planner.domain.wardrobe import Category, ItemId, PhotoRef
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +51,23 @@ so a web page cannot reach the app through a domain name that points at this mac
 WILDCARDS = {"", "0.0.0.0", "::"}
 HASH = re.compile(r"[0-9a-f]{64}")
 IMMUTABLE = "public, max-age=31536000, immutable"
+REFUSALS: dict[type[DomainError], str] = {
+    AlreadyWorn: "You have worn an outfit today, so there are no new ones to show.",
+    NotEnoughOutfits: "Your wardrobe has no three new outfits left for today.",
+    DayNotFound: "Today's outfits are not ready yet. Open Today first.",
+    ItemNotFound: "One of those items is not in your wardrobe.",
+}
+"""Refusals whose domain message is not meant for the user; the rest are shown as they are."""
+WORN_FIELDS = [
+    (Category.TOP, "Top", False),
+    (Category.BOTTOM, "Bottom", False),
+    (Category.ONE_PIECE, "One-piece", False),
+    (Category.OUTERWEAR, "Outerwear", False),
+    (Category.SHOES, "Shoes", False),
+    (Category.ACCESSORY, "Accessories", True),
+]
+"""The fields of the form for an outfit that was not suggested, and whether each takes
+several items."""
 
 
 def serve(data_dir: Path, host: str, port: int) -> None:
@@ -70,6 +96,14 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
     def shared() -> dict[str, object]:
         return {"ImageState": ImageState, "renders_images": app.renders_images}
 
+    @web.before_request
+    def same_origin() -> None:
+        """Refuses a form sent from another site: a browser names the page it came from."""
+        if request.method == "POST":
+            source = request.headers.get("Origin") or request.headers.get("Referer") or ""
+            if urlsplit(source).netloc != request.host:
+                abort(403)
+
     def locked[**P, R](view: Callable[P, R]) -> Callable[P, R]:
         @functools.wraps(view)
         def run(*args: P.args, **kwargs: P.kwargs) -> R:
@@ -90,6 +124,67 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
         view = app.day_view(day)
         shown = _shown(view, request.args.get("outfit", ""))
         return render_template("today.html", page="today", view=view, shown=shown)
+
+    @web.post("/wear/<int:number>")
+    @locked
+    def wear(number: int) -> Response:
+        try:
+            app.choose_outfit(app.clock.today(), number - 1)
+        except DomainError as error:
+            flash(_refusal(error))
+        return redirect(url_for("today", outfit=number, _anchor=f"outfit-{number}"))
+
+    @web.post("/reroll")
+    @locked
+    def reroll() -> Response:
+        day = app.clock.today()
+        try:
+            app.reroll_day(day)
+        except DomainError as error:
+            flash(_refusal(error))
+        else:
+            _start_renders(app, day)
+        return redirect(url_for("today"))
+
+    @web.get("/wore")
+    @locked
+    def wore() -> str:
+        suggestion = app.suggestions.get(app.clock.today())
+        worn = suggestion.worn if suggestion else None
+        return _wore_form(app, set(worn.item_ids) if worn else set())
+
+    @web.post("/wore")
+    @locked
+    def record_wore() -> Response | tuple[str, int]:
+        day = app.clock.today()
+        item_ids = [ItemId(value) for value in request.form.getlist("item") if value]
+        try:
+            app.curate_day(day)
+            app.record_worn_outfit(day, item_ids)
+        except DomainError as error:
+            return _wore_form(app, set(item_ids), _refusal(error)), 400
+        return redirect(url_for("today"))
+
+    @web.get("/earlier")
+    @locked
+    def earlier() -> Response | str:
+        try:
+            view = app.day_view(app.clock.today())
+        except DayNotFound:
+            return redirect(url_for("today"))
+        return render_template("earlier.html", page="today", view=view)
+
+    @web.get("/images/status")
+    @locked
+    def image_states() -> dict[str, str]:
+        """Each of today's pictures as ready, rendering or waiting, after storing those that
+        are done. The page asks while a picture is being drawn; nothing here waits."""
+        app.collect_images()
+        try:
+            view = app.day_view(app.clock.today())
+        except DayNotFound:
+            return {}
+        return {outfit.key: outfit.image.value for outfit in view.outfits}
 
     @web.get("/images/<key>")
     def image(key: str) -> Response:
@@ -113,10 +208,30 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
 def _start_renders(app: App, day: date) -> None:
     """Starts the renders of the day's images that are missing. A render that does not start
     leaves its outfit with a placeholder; the page still shows."""
+    if not app.renders_images:
+        return
     try:
         app.render_day_images(day)
     except (ImageGenerationFailed, OSError) as error:
         logger.warning("the images of %s were not started: %s", day, error)
+
+
+def _refusal(error: DomainError) -> str:
+    for kind, text in REFUSALS.items():
+        if isinstance(error, kind):
+            return text
+    text = str(error)
+    return text[:1].upper() + text[1:] + "."
+
+
+def _wore_form(app: App, selected: set[ItemId], error: str | None = None) -> str:
+    active = sorted(app.wardrobe.active_items(), key=item_order)
+    fields = [
+        (label, items, several)
+        for category, label, several in WORN_FIELDS
+        if (items := [item for item in active if item.category == category])
+    ]
+    return render_template("wore.html", page="today", fields=fields, selected=selected, error=error)
 
 
 def _shown(view: DayView, asked: str) -> int:

@@ -167,6 +167,44 @@ main { max-width: 1184px; margin: 0 auto; padding: 28px 48px 48px; }
   font-size: 18px;
 }
 
+.wear {
+  width: 100%;
+  min-height: 52px;
+  background: #000000;
+  color: #FFFFFF;
+  border: 2px solid #000000;
+  border-radius: 4px;
+  font-size: 18px;
+  font-weight: 700;
+}
+.wear:hover { background: #333333; }
+
+.more {
+  grid-area: more;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  border-top: 1px solid #00000033;
+  padding-top: 8px;
+}
+.text-button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 10px 0;
+  background: none;
+  border: 0;
+  color: #000000;
+  font-size: 16px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-align: left;
+}
+.text-button:hover:not(:disabled) { color: #555555; }
+.text-button:disabled { opacity: 0.5; }
+.hint { margin: 0 0 6px; font-size: 14px; color: #555555; }
+
 .picker {
   grid-area: picker;
   align-self: center;
@@ -205,6 +243,56 @@ a.round:hover, button.round:hover:not(:disabled) { border-color: #000000; color:
 .thumb .photos { grid-template-columns: repeat(2, 26px); gap: 4px; }
 .thumb .photos img { width: 26px; height: 26px; border-radius: 3px; }
 .thumb .dot { position: absolute; top: 6px; right: 6px; }
+
+/* Pages with a form or a list: what you wore, earlier outfits, adding an item. */
+
+.page { max-width: 40rem; display: flex; flex-direction: column; gap: 20px; }
+.page h1 {
+  font-stretch: 125%;
+  font-weight: 800;
+  font-size: 36px;
+  line-height: 1.08;
+  letter-spacing: -0.01em;
+}
+.lead { font-size: 18px; }
+.error {
+  padding: 12px 16px;
+  border: 2px solid #000000;
+  border-radius: 4px;
+  font-weight: 600;
+}
+.form { display: flex; flex-direction: column; gap: 20px; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field > label, legend { font-weight: 700; }
+.field small { color: #555555; font-size: 14px; }
+fieldset { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 2px; }
+legend { padding: 0 0 6px; }
+select, input[type="text"], input[type="number"], input[type="file"], textarea {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid #000000;
+  border-radius: 4px;
+  background: #FFFFFF;
+  font-size: 16px;
+}
+textarea { min-height: 88px; resize: vertical; }
+.check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.check input { width: 20px; height: 20px; margin: 0; accent-color: #000000; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; }
+.actions a { display: inline-flex; align-items: center; min-height: 44px; }
+
+.earlier { list-style: none; padding: 0; display: flex; flex-direction: column; }
+.earlier li {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 16px 0;
+  border-bottom: 1px solid #00000033;
+}
+.earlier .photos { grid-template-columns: repeat(2, 44px); gap: 6px; flex: none; }
+.earlier .photos img { width: 44px; height: 44px; }
+.earlier-text { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.earlier-text p { font-size: 18px; }
 
 /* Phone: a vertical feed, one outfit per screen, the picture filling it. */
 
@@ -330,7 +418,38 @@ a.round:hover, button.round:hover:not(:disabled) { border-color: #000000; color:
     clip-path: inset(50%);
     white-space: nowrap;
   }
+  .side {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 18px;
+    position: absolute;
+    top: 46%;
+    right: 10px;
+    width: 68px;
+    z-index: 1;
+  }
+  .side-action {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 0;
+    background: none;
+    border: 0;
+    color: #000000;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.2;
+    text-align: center;
+    text-decoration: none;
+  }
+  .side-action:disabled { opacity: 0.4; }
+  .side-action:hover .round { border-color: #000000; }
+  .side-action:disabled:hover .round { border-color: #00000033; }
+
   .items { font-size: 17px; line-height: 1.35; padding-bottom: 12px; max-width: 30ch; }
+  .wear { min-height: 48px; font-size: 17px; }
   .items li { display: inline; }
   .items li:not(:last-child)::after { content: ", "; }
   .marker { min-height: 48px; font-size: 17px; }
