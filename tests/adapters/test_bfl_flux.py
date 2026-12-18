@@ -1,7 +1,10 @@
 import base64
+import hashlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
+import cv2
+import numpy as np
 import pytest
 
 from outfit_planner.adapters.outbound.imaging.bfl_flux import (
@@ -15,7 +18,15 @@ from outfit_planner.adapters.outbound.imaging.bfl_flux import (
 from outfit_planner.application.ports import Image, ImageGenerationFailed
 from outfit_planner.domain.errors import InvalidSettings
 from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode, ItemDetails
-from tests.adapters.fake_bfl import API_KEY, JPEG, FakeBfl, reply, running
+from tests.adapters.fake_bfl import (
+    API_KEY,
+    JPEG,
+    FakeBfl,
+    redirect,
+    reply,
+    running,
+)
+from tests.adapters.fake_bfl import TASK_ID as TASK
 from tests.builders import EVERY_CODE, item
 
 
@@ -57,7 +68,17 @@ def generator(bfl: FakeBfl, clock: FakeTime, **options: object) -> BflFluxImageG
 
 
 def photo(name: str) -> Image:
-    return Image(f"photo of {name}".encode(), "image/jpeg")
+    """A small PNG with a colour of its own, so each photo's bytes differ."""
+    colour = list(hashlib.sha256(name.encode()).digest()[:3])
+    pixels = np.full((8, 8, 3), colour, dtype=np.uint8)
+    ok, encoded = cv2.imencode(".png", pixels)
+    assert ok
+    return Image(encoded.tobytes(), "image/png")
+
+
+def sent(name: str) -> str:
+    """The photo as the request carries it: small enough to go unchanged."""
+    return base64.b64encode(photo(name).data).decode()
 
 
 def described(item_id: str, category: Category, **fields: object) -> ClothingItem:
@@ -87,9 +108,9 @@ def test_renders_an_outfit_from_its_photos(bfl: FakeBfl, clock: FakeTime) -> Non
     assert body["width"] == 768
     assert body["height"] == 1024
     assert body["output_format"] == "jpeg"
-    assert body["input_image"] == base64.b64encode(b"photo of grey-sweater").decode()
-    assert body["input_image_2"] == base64.b64encode(b"photo of blue-jeans").decode()
-    assert body["input_image_3"] == base64.b64encode(b"photo of white-sneakers").decode()
+    assert body["input_image"] == sent("grey-sweater")
+    assert body["input_image_2"] == sent("blue-jeans")
+    assert body["input_image_3"] == sent("white-sneakers")
     assert "input_image_4" not in body
     assert body["disable_pup"] is True
     prompt = body["prompt"]
@@ -103,14 +124,14 @@ def test_renders_an_outfit_from_its_photos(bfl: FakeBfl, clock: FakeTime) -> Non
 
 
 def test_the_user_is_image_1_and_the_items_follow(bfl: FakeBfl, clock: FakeTime) -> None:
-    me = Image(b"photo of me", "image/jpeg")
+    me = photo("me")
 
     generator(bfl, clock).generate(outfit(), person=me)
 
     [body] = bfl.submitted
-    assert body["input_image"] == base64.b64encode(b"photo of me").decode()
-    assert body["input_image_2"] == base64.b64encode(b"photo of grey-sweater").decode()
-    assert body["input_image_4"] == base64.b64encode(b"photo of white-sneakers").decode()
+    assert body["input_image"] == sent("me")
+    assert body["input_image_2"] == sent("grey-sweater")
+    assert body["input_image_4"] == sent("white-sneakers")
     prompt = body["prompt"]
     assert isinstance(prompt, str)
     assert "The person from image 1 stands" in prompt
@@ -346,6 +367,10 @@ def test_the_users_photo_takes_a_reference_slot_from_the_items() -> None:
         {"max_references": 9},
         {"max_references": 0},
         {"timeout_s": 0},
+        {"endpoint": "http://api.bfl.ai"},
+        {"safety_tolerance": 6},
+        {"safety_tolerance": -1},
+        {"reference_max_pixels": 100},
         {"scenes": {"party": "on a dance floor"}},
     ],
 )
@@ -363,3 +388,76 @@ def test_prompt_upsampling_can_be_turned_on(bfl: FakeBfl, clock: FakeTime) -> No
     generator(bfl, clock, prompt_upsampling=True).generate(outfit())
 
     assert "disable_pup" not in bfl.submitted[0]
+
+
+def test_big_photos_are_shrunk_before_they_are_sent(bfl: FakeBfl, clock: FakeTime) -> None:
+    big = np.full((2000, 1500, 3), 90, np.uint8)
+    ok, data = cv2.imencode(".jpg", big)
+    assert ok
+    items = [(clothing, Image(data.tobytes(), "image/jpeg")) for clothing, _ in outfit()]
+
+    generator(bfl, clock, reference_max_pixels=256 * 256).generate(items)
+
+    sent_photo = base64.b64decode(str(bfl.submitted[0]["input_image"]))
+    pixels = cv2.imdecode(np.frombuffer(sent_photo, np.uint8), cv2.IMREAD_COLOR)
+    assert pixels is not None
+    assert pixels.shape[0] * pixels.shape[1] <= 256 * 256
+
+
+def test_a_photo_that_is_no_image_is_not_submitted(bfl: FakeBfl, clock: FakeTime) -> None:
+    items = [(clothing, Image(b"not an image", "image/jpeg")) for clothing, _ in outfit()]
+
+    with pytest.raises(ImageGenerationFailed, match="not readable"):
+        generator(bfl, clock).generate(items)
+
+    assert bfl.submitted == []
+
+
+def test_the_safety_tolerance_and_a_content_seed_are_sent(bfl: FakeBfl, clock: FakeTime) -> None:
+    generator(bfl, clock, safety_tolerance=4).generate(outfit())
+    generator(bfl, clock, safety_tolerance=4).generate(outfit())
+    generator(bfl, clock, safety_tolerance=4).generate(outfit(), occasion=DressCode.FORMAL)
+
+    first, again, formal = bfl.submitted
+    assert first["safety_tolerance"] == 4
+    assert isinstance(first["seed"], int) and 0 <= first["seed"] < 2**31
+    assert again["seed"] == first["seed"]
+    assert formal["seed"] != first["seed"]
+
+
+def test_a_redirect_to_another_host_does_not_get_the_key(bfl: FakeBfl, clock: FakeTime) -> None:
+    other_host = bfl.base_url.replace("127.0.0.1", "localhost")
+    bfl.poll_replies = [redirect(f"{other_host}/elsewhere/{TASK}")]
+
+    assert generator(bfl, clock).generate(outfit()).data == JPEG
+    assert bfl.elsewhere_keys == [None]
+
+
+def test_a_redirect_on_the_api_host_keeps_the_key(bfl: FakeBfl, clock: FakeTime) -> None:
+    bfl.poll_replies = [redirect(f"{bfl.base_url}/elsewhere/{TASK}")]
+
+    assert generator(bfl, clock).generate(outfit()).data == JPEG
+    assert bfl.elsewhere_keys == [API_KEY]
+
+
+def test_a_rate_limit_while_polling_waits_as_long_as_asked(bfl: FakeBfl, clock: FakeTime) -> None:
+    bfl.poll_replies = [
+        reply(429, {"message": "slow down"}, **{"Retry-After": "7"}),
+        reply(429, {"message": "slow down"}, **{"Retry-After": "3600"}),
+        reply(503, {"message": "busy"}, **{"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}),
+    ]
+
+    generator(bfl, clock, timeout_s=300).generate(outfit())
+
+    assert clock.sleeps[:3] == [7, 60, 1.125]
+
+
+def test_the_cost_of_a_task_is_logged(
+    bfl: FakeBfl, clock: FakeTime, caplog: pytest.LogCaptureFixture
+) -> None:
+    bfl.submit_extra = {"cost": 4.5, "input_mp": 3.1, "output_mp": 0.79}
+
+    with caplog.at_level("INFO"):
+        generator(bfl, clock).generate(outfit())
+
+    assert "4.5 credits, 3.1 input MP, 0.79 output MP" in caplog.text

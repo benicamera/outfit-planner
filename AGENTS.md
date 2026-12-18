@@ -21,7 +21,7 @@ Stack decisions so far:
 | Tooling | uv (Python, dependencies, lockfile), pytest, ruff (lint + format), pyright |
 | Weather | Open-Meteo (no API key) |
 | Appointments | a private ICS feed URL (works for Google, Outlook, iCloud) |
-| Outfit images | Black Forest Labs API, FLUX.2 [pro], with the item photos as reference images |
+| Outfit images | Black Forest Labs API, FLUX.2 [pro], with the item photos as reference images, shrunk with OpenCV (`opencv-python-headless`) |
 | UI | CLI (argparse); the web framework is still undecided |
 | Database | JSON files in a data folder (`wardrobe.json`, `days/`, `photos/`, `user/`), chosen for the CLI |
 
@@ -70,7 +70,8 @@ src/outfit_planner/
   adapters/
     inbound/       cli/, later web/ and scheduler/
     outbound/      persistence/, storage/, weather/, calendar/, imaging/, clock.py, later curation/
-  config.py        settings file (JSON) parsed into domain settings
+  config.py        settings file (JSON) parsed into domain settings and adapter settings
+                   (`BflSettings`); it sits beside the composition root, so it may import adapters
   bootstrap.py     composition root
 tests/             fakes.py (in-memory ports), domain/, application/, adapters/
 ```

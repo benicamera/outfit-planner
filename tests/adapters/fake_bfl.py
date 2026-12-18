@@ -27,10 +27,15 @@ class Reply:
     status: int
     body: bytes
     content_type: str = "application/json"
+    headers: dict[str, str] = field(default_factory=dict[str, str])
 
 
-def reply(status: int, body: object) -> Reply:
-    return Reply(status, json.dumps(body).encode())
+def reply(status: int, body: object, **headers: str) -> Reply:
+    return Reply(status, json.dumps(body).encode(), headers=headers)
+
+
+def redirect(location: str) -> Reply:
+    return Reply(302, b"", headers={"Location": location})
 
 
 @dataclass
@@ -43,6 +48,8 @@ class FakeBfl:
     """Answers used, in order, before the scripted statuses: e.g. a 429 or a 503."""
     poll_extra: dict[str, object] = field(default_factory=dict[str, object])
     """Fields added to every poll answer, e.g. an error message."""
+    submit_extra: dict[str, object] = field(default_factory=dict[str, object])
+    """Fields added to the submit answer, e.g. its cost."""
     polling_url: str | None = None
     sample_url: str | None = None
     image: bytes = JPEG
@@ -51,6 +58,8 @@ class FakeBfl:
     submit_paths: list[str] = field(default_factory=list[str])
     poll_keys: list[str | None] = field(default_factory=list[str | None])
     download_keys: list[str | None] = field(default_factory=list[str | None])
+    elsewhere_keys: list[str | None] = field(default_factory=list[str | None])
+    """Keys sent to `/elsewhere/`, a path that stands in for a host that is not BFL's."""
     polls: int = 0
 
     def ready_answer(self) -> dict[str, object]:
@@ -81,7 +90,7 @@ def running() -> Generator[FakeBfl]:
             if fake.submit_reply is not None:
                 return self._send(fake.submit_reply)
             polling_url = fake.polling_url or f"{fake.base_url}/v1/get_result?id={TASK_ID}"
-            self._send(reply(200, {"id": TASK_ID, "polling_url": polling_url}))
+            self._send(reply(200, {"id": TASK_ID, "polling_url": polling_url} | fake.submit_extra))
 
         def do_GET(self) -> None:
             path = urllib.parse.urlsplit(self.path)
@@ -97,6 +106,9 @@ def running() -> Generator[FakeBfl]:
                     fake.ready_answer() if status == "Ready" else {"id": TASK_ID, "status": status}
                 )
                 return self._send(reply(200, answer | fake.poll_extra))
+            if path.path.startswith("/elsewhere/"):
+                fake.elsewhere_keys.append(self.headers.get("x-key"))
+                return self._send(reply(200, fake.ready_answer()))
             if path.path.startswith("/delivery/"):
                 fake.download_keys.append(self.headers.get("x-key"))
                 return self._send(Reply(200, fake.image, fake.image_type))
@@ -106,6 +118,8 @@ def running() -> Generator[FakeBfl]:
             self.send_response(answer.status)
             self.send_header("Content-Type", answer.content_type)
             self.send_header("Content-Length", str(len(answer.body)))
+            for name, value in answer.headers.items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(answer.body)
 
