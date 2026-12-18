@@ -22,8 +22,10 @@ from outfit_planner.adapters.outbound.storage.files import (
 )
 from outfit_planner.adapters.outbound.weather.open_meteo import NoWeather, OpenMeteoWeather
 from outfit_planner.application.curate_day import CurateDay
+from outfit_planner.application.day_view import GetDayView
 from outfit_planner.application.ports import (
     Clock,
+    ItemPhotoStore,
     OutfitImageGenerator,
     RenderJobs,
     SuggestionRepository,
@@ -61,7 +63,11 @@ class App:
     plan_day_renders: PlanDayRenders
     render_day_images: RenderDayImages
     collect_images: CollectImages
+    day_view: GetDayView
     images: FileImageStore
+    photos: ItemPhotoStore
+    renders_images: bool
+    """False when there is no image generator (no API key), so images stay placeholders."""
     render_jobs: RenderJobs
     wardrobe: WardrobeRepository
     suggestions: SuggestionRepository
@@ -108,7 +114,10 @@ def build_app(data_dir: Path) -> App:
         plan_day_renders=plan,
         render_day_images=RenderDayImages(plan, photos, generator, images, jobs),
         collect_images=CollectImages(generator, images, jobs),
+        day_view=GetDayView(plan, suggestions, wardrobe, images, jobs),
         images=images,
+        photos=photos,
+        renders_images=not isinstance(generator, NoImageGenerator),
         render_jobs=jobs,
         wardrobe=wardrobe,
         suggestions=suggestions,

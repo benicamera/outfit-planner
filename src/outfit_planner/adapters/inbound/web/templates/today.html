@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Today{% endblock %}
+{% block body %} class="feed-page"{% endblock %}
+
+{% macro art(outfit, caption=true) %}
+<div class="art" data-key="{{ outfit.key }}" data-state="{{ outfit.image.value }}">
+{% if outfit.image == ImageState.READY %}
+<img class="picture" src="{{ url_for('image', key=outfit.key) }}" alt="{% if caption %}Outfit {{ outfit.number }}: {{ outfit.items|names }}{% endif %}">
+{% else %}
+<div class="placeholder">
+<div class="photos">{% for item in outfit.items[:4] %}<img src="{{ url_for('photo', ref=item.photo) }}" alt="">{% endfor %}</div>
+{% if caption %}<p>
+{%- if outfit.image == ImageState.RENDERING %}Your picture is being drawn. It takes a few minutes.
+{%- elif not renders_images %}Pictures need a BFL API key. Set BFL_API_KEY, or save the key as bfl_api_key in your data folder.
+{%- else %}Your picture has not started yet. Reload the page to try again.
+{%- endif %}</p>{% endif %}
+</div>
+{% endif %}
+</div>
+{% endmacro %}
+
+{% macro arrow(points) %}<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ points }}"/></svg>{% endmacro %}
+
+{% block main %}
+<div class="today">
+
+<div class="day">
+<h1>{{ view.day|long_date }}</h1>
+<p class="weather">{{ view.weather|weather_sentence }}</p>
+{% set agenda = view.appointments|appointments_sentence %}
+{% if agenda %}<p class="agenda">{{ agenda }}</p>{% endif %}
+</div>
+
+<div class="feed">
+{% for outfit in view.outfits %}
+<section class="outfit" id="outfit-{{ outfit.number }}" aria-labelledby="outfit-{{ outfit.number }}-title"{% if outfit.number == shown %} data-shown{% endif %}>
+<div class="overlay">
+<div class="progress" aria-hidden="true">{% for each in view.outfits %}<span{% if each.number == outfit.number %} class="on"{% endif %}></span>{% endfor %}</div>
+<div class="overlay-row">
+<div>
+<p class="short-date">{{ view.day|short_date }}</p>
+<p>{{ view.weather|weather_short }}</p>
+</div>
+<a href="/wardrobe">Wardrobe</a>
+</div>
+</div>
+{{ art(outfit) }}
+<div class="info">
+<h2 id="outfit-{{ outfit.number }}-title">Outfit {{ outfit.number }} of {{ view.outfits|length }}</h2>
+<ul class="items{% if outfit.worn %} worn{% endif %}">{% for item in outfit.items %}<li>{{ item.details.name }}</li>{% endfor %}</ul>
+{% if view.worn_elsewhere %}<p class="elsewhere">You wore something else today: {{ view.worn_elsewhere|names }}.</p>{% endif %}
+{% if outfit.worn %}<p class="marker"><span class="dot" aria-hidden="true"></span>Worn today</p>{% endif %}
+</div>
+</section>
+{% endfor %}
+</div>
+
+<nav class="picker" aria-label="Outfits">
+{% if shown > 1 %}<a class="round" href="{{ url_for('today', outfit=shown - 1) }}" aria-label="Previous outfit">{{ arrow("M6 15l6-6 6 6") }}</a>
+{% else %}<span class="round off">{{ arrow("M6 15l6-6 6 6") }}</span>{% endif %}
+{% for outfit in view.outfits %}
+<a class="thumb" href="{{ url_for('today', outfit=outfit.number) }}" aria-label="Show outfit {{ outfit.number }}{% if outfit.worn %}, worn today{% endif %}"{% if outfit.number == shown %} aria-current="true"{% endif %}>
+{{ art(outfit, caption=false) }}
+{% if outfit.worn %}<span class="dot" aria-hidden="true"></span>{% endif %}
+</a>
+{% endfor %}
+{% if shown < view.outfits|length %}<a class="round" href="{{ url_for('today', outfit=shown + 1) }}" aria-label="Next outfit">{{ arrow("M6 9l6 6 6-6") }}</a>
+{% else %}<span class="round off">{{ arrow("M6 9l6 6 6-6") }}</span>{% endif %}
+</nav>
+
+</div>
+{% endblock %}
