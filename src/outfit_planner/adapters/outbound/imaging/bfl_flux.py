@@ -1,4 +1,4 @@
-"""Outfit images from the Black Forest Labs API (https://api.bfl.ai), model FLUX.2 [pro].
+"""Outfit images from the Black Forest Labs API (https://api.bfl.ai), FLUX.2 [pro] by default.
 
 The API is asynchronous: a POST to the model's endpoint answers `{"id", "polling_url"}`, the
 polling URL answers `{"status": "Pending"}` until it answers `{"status": "Ready", "result":
@@ -15,16 +15,15 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import IO, cast
 
 from outfit_planner.application.ports import Image, ImageGenerationFailed
-from outfit_planner.domain.wardrobe import Category, ClothingItem
+from outfit_planner.domain.errors import InvalidSettings
+from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode
 
-GLOBAL_ENDPOINT = "https://api.bfl.ai"
-MODEL = "flux-2-pro"
-MAX_REFERENCES = 8
+MAX_INPUT_IMAGES = 8
 """FLUX.2 [pro] takes `input_image` and `input_image_2` to `input_image_8`."""
 MAX_PIXELS = 4 * 1024 * 1024
 MAX_JSON_BYTES = 1024 * 1024
@@ -62,6 +61,69 @@ ORDER = (
 )
 
 
+NO_APPOINTMENTS = "none"
+"""The key of `BflSettings.scenes` for a day without appointments."""
+
+DEFAULT_SCENES: Mapping[str, str] = {
+    NO_APPOINTMENTS: "in a bright, neutral photo studio",
+    DressCode.SPORT.name.lower(): "outdoors in a park, ready for a workout",
+    DressCode.CASUAL.name.lower(): "on a relaxed city street",
+    DressCode.SMART_CASUAL.name.lower(): "in a stylish café",
+    DressCode.BUSINESS.name.lower(): "in a modern office",
+    DressCode.FORMAL.name.lower(): "at an elegant evening reception",
+}
+"""Where the image is set: one scene per dress code the day's appointments ask for."""
+
+
+@dataclass(frozen=True)
+class BflSettings:
+    """Everything about the BFL adapter that the settings file may change. The API key is
+    a secret, so it is not here: the composition root takes it from the environment."""
+
+    endpoint: str = "https://api.bfl.ai"
+    model: str = "flux-2-pro"
+    max_references: int = MAX_INPUT_IMAGES
+    width: int = 768
+    height: int = 1024
+    output_format: str = "jpeg"
+    prompt_upsampling: bool = False
+    timeout_s: float = 120
+    request_timeout_s: float = 30
+    first_poll_s: float = 0.5
+    max_poll_s: float = 5
+    scenes: Mapping[str, str] = field(default_factory=lambda: dict(DEFAULT_SCENES))
+
+    def __post_init__(self) -> None:
+        if urllib.parse.urlsplit(self.endpoint).scheme not in ("https", "http"):
+            raise InvalidSettings(f"endpoint must be a web URL, got {self.endpoint!r}")
+        if not self.model.strip() or "/" in self.model:
+            raise InvalidSettings("model must be an endpoint name such as flux-2-pro")
+        if not 1 <= self.max_references <= MAX_INPUT_IMAGES:
+            raise InvalidSettings(f"max_references must be 1 to {MAX_INPUT_IMAGES}")
+        if self.width % 16 or self.height % 16 or self.width < 64 or self.height < 64:
+            raise InvalidSettings("width and height must be multiples of 16, at least 64")
+        if self.width * self.height > MAX_PIXELS:
+            raise InvalidSettings("FLUX.2 renders at most 4 megapixels")
+        if self.output_format not in MEDIA_TYPES:
+            raise InvalidSettings(f"output_format must be one of {sorted(MEDIA_TYPES)}")
+        times = (
+            self.timeout_s,
+            self.request_timeout_s,
+            self.first_poll_s,
+            self.max_poll_s,
+        )
+        if any(seconds <= 0 for seconds in times):
+            raise InvalidSettings("timeouts and poll intervals must be positive")
+        unknown = sorted(self.scenes.keys() - DEFAULT_SCENES.keys())
+        if unknown:
+            raise InvalidSettings(f"unknown scenes: {', '.join(unknown)}")
+
+    def scene(self, occasion: DressCode | None) -> str:
+        """The scene for the day's dress code; a scene the settings leave out keeps its default."""
+        key = NO_APPOINTMENTS if occasion is None else occasion.name.lower()
+        return self.scenes.get(key) or DEFAULT_SCENES[key]
+
+
 @dataclass(frozen=True)
 class Reference:
     """An item and, when it got a reference slot, its 1-based image number."""
@@ -71,71 +133,67 @@ class Reference:
 
 
 class BflFluxImageGenerator:
-    """Satisfies `OutfitImageGenerator` with FLUX.2 [pro], the item photos as references."""
+    """Satisfies `OutfitImageGenerator` with FLUX.2: the photo of the user, when there is one,
+    and the item photos are the reference images."""
 
     def __init__(
         self,
         api_key: str,
-        base_url: str = GLOBAL_ENDPOINT,
-        width: int = 768,
-        height: int = 1024,
-        output_format: str = "jpeg",
-        prompt_upsampling: bool = True,
-        timeout_s: float = 120,
-        request_timeout_s: float = 30,
-        first_poll_s: float = 0.5,
-        max_poll_s: float = 5,
+        settings: BflSettings | None = None,
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         if not api_key:
             raise ValueError("a BFL API key is required")
-        if width % 16 or height % 16 or width < 64 or height < 64:
-            raise ValueError("width and height must be multiples of 16, at least 64")
-        if width * height > MAX_PIXELS:
-            raise ValueError("FLUX.2 renders at most 4 megapixels")
-        if output_format not in MEDIA_TYPES:
-            raise ValueError(f"output_format must be one of {sorted(MEDIA_TYPES)}")
         self.api_key = api_key
-        self.base_url = base_url.rstrip("/")
-        self.width = width
-        self.height = height
-        self.output_format = output_format
-        self.prompt_upsampling = prompt_upsampling
-        self.timeout_s = timeout_s
-        self.request_timeout_s = request_timeout_s
-        self.first_poll_s = first_poll_s
-        self.max_poll_s = max_poll_s
+        self.settings = settings or BflSettings()
+        self.base_url = self.settings.endpoint.rstrip("/")
         self.sleep = sleep
         self.monotonic = monotonic
 
-    def generate(self, items: Sequence[tuple[ClothingItem, Image]]) -> Image:
+    def generate(
+        self,
+        items: Sequence[tuple[ClothingItem, Image]],
+        occasion: DressCode | None = None,
+        person: Image | None = None,
+    ) -> Image:
         if not items:
             raise ImageGenerationFailed("an outfit without items cannot be rendered")
-        payload = self.payload(items)
-        submitted = _object(self._post(f"{self.base_url}/v1/{MODEL}", payload), "the submission")
+        payload = self.payload(items, occasion, person)
+        url = f"{self.base_url}/v1/{self.settings.model}"
+        submitted = _object(self._post(url, payload), "the submission")
         polling_url = submitted.get("polling_url")
         if not isinstance(polling_url, str) or not polling_url:
             raise ImageGenerationFailed("BFL accepted the task but sent no polling_url")
         sample_url = self._poll(polling_url)
         return self._download(sample_url)
 
-    def payload(self, items: Sequence[tuple[ClothingItem, Image]]) -> dict[str, object]:
+    def payload(
+        self,
+        items: Sequence[tuple[ClothingItem, Image]],
+        occasion: DressCode | None = None,
+        person: Image | None = None,
+    ) -> dict[str, object]:
         """The JSON body for the model: the prompt, the photos and the output settings."""
+        settings = self.settings
         photos = {item.id: photo for item, photo in items}
-        references = assign_references([item for item, _ in items])
+        first_item = 1 if person is None else 2
+        references = assign_references(
+            [item for item, _ in items], first_item, settings.max_references
+        )
         body: dict[str, object] = {
-            "prompt": build_prompt(references),
-            "width": self.width,
-            "height": self.height,
-            "output_format": self.output_format,
+            "prompt": build_prompt(references, settings.scene(occasion), person is not None),
+            "width": settings.width,
+            "height": settings.height,
+            "output_format": settings.output_format,
         }
-        if not self.prompt_upsampling:
+        if not settings.prompt_upsampling:
             body["disable_pup"] = True
+        if person is not None:
+            body[_input_field(1)] = _base64(person)
         for reference in references:
             if reference.image_number is not None:
-                field = _input_field(reference.image_number)
-                body[field] = base64.b64encode(photos[reference.item.id].data).decode("ascii")
+                body[_input_field(reference.image_number)] = _base64(photos[reference.item.id])
         return body
 
     def _post(self, url: str, payload: dict[str, object]) -> object:
@@ -153,8 +211,8 @@ class BflFluxImageGenerator:
             raise ImageGenerationFailed(
                 f"BFL sent a polling_url on an unexpected host: {polling_url}"
             )
-        deadline = self.monotonic() + self.timeout_s
-        delay = self.first_poll_s
+        deadline = self.monotonic() + self.settings.timeout_s
+        delay = self.settings.first_poll_s
         last = "no answer yet"
         while True:
             try:
@@ -180,10 +238,10 @@ class BflFluxImageGenerator:
                 last = f"status {status!r}"
             if self.monotonic() + delay > deadline:
                 raise ImageGenerationFailed(
-                    f"BFL did not finish within {self.timeout_s} s ({last})"
+                    f"BFL did not finish within {self.settings.timeout_s} s ({last})"
                 )
             self.sleep(delay)
-            delay = min(delay * 1.5, self.max_poll_s)
+            delay = min(delay * 1.5, self.settings.max_poll_s)
 
     def _download(self, url: str) -> Image:
         """Fetches the signed sample URL, without the API key: it needs none."""
@@ -192,7 +250,9 @@ class BflFluxImageGenerator:
             raise ImageGenerationFailed(f"BFL sent a sample that is not a web URL: {url!r}")
         request = urllib.request.Request(url)
         try:
-            with urllib.request.urlopen(request, timeout=self.request_timeout_s) as response:
+            with urllib.request.urlopen(
+                request, timeout=self.settings.request_timeout_s
+            ) as response:
                 data = _read_limited(response, MAX_IMAGE_BYTES)
                 sent_type = response.headers.get_content_type()
         except (OSError, http.client.HTTPException) as error:
@@ -204,7 +264,9 @@ class BflFluxImageGenerator:
         if not data:
             raise ImageGenerationFailed("the rendered image is empty")
         media_type = (
-            sent_type if sent_type.startswith("image/") else MEDIA_TYPES[self.output_format]
+            sent_type
+            if sent_type.startswith("image/")
+            else MEDIA_TYPES[self.settings.output_format]
         )
         return Image(data, media_type)
 
@@ -212,7 +274,9 @@ class BflFluxImageGenerator:
         """The body of a BFL API answer. Rate limits and server errors raise `_Transient`,
         which polling tolerates; a submission turns every failure into `ImageGenerationFailed`."""
         try:
-            with urllib.request.urlopen(request, timeout=self.request_timeout_s) as response:
+            with urllib.request.urlopen(
+                request, timeout=self.settings.request_timeout_s
+            ) as response:
                 body = _read_limited(response, limit)
         except urllib.error.HTTPError as error:
             message = f"BFL answered {error.code}: {_reason(error)}"
@@ -243,42 +307,46 @@ class _Transient(ImageGenerationFailed):
     """A failure that may pass: a rate limit, a server error or a lost connection."""
 
 
-def assign_references(items: Sequence[ClothingItem]) -> list[Reference]:
-    """Orders the items as the prompt names them and numbers the first `MAX_REFERENCES` as
-    reference images; any further items (accessories, by the order) are described in text."""
+def assign_references(
+    items: Sequence[ClothingItem], first: int = 1, last: int = MAX_INPUT_IMAGES
+) -> list[Reference]:
+    """Orders the items as the prompt names them and numbers them as reference images from
+    `first` to `last`; any further items (accessories, by the order) are named in text only."""
     ordered = sorted(items, key=lambda item: (ORDER.index(item.category), item.id))
     return [
-        Reference(item, position + 1 if position < MAX_REFERENCES else None)
+        Reference(item, first + position if first + position <= last else None)
         for position, item in enumerate(ordered)
     ]
 
 
-def build_prompt(references: Sequence[Reference]) -> str:
+def build_prompt(references: Sequence[Reference], scene: str, with_person: bool = False) -> str:
+    wearer = "The person from image 1" if with_person else "One adult"
     lines = [
-        "A full-body fashion photo of one adult standing in a bright, neutral studio, "
-        "facing the camera, head to toe in frame. They wear exactly these clothes and nothing "
-        "else that is visible:",
+        f"A full-body fashion photo. {wearer} stands {scene}, facing the camera, head to toe "
+        "in frame, wearing exactly these clothes and nothing else that is visible:",
     ]
     for reference in references:
         lines.append(f"- {_describe(reference)}")
+    keep = "Keep the face, hair and body of the person from image 1. " if with_person else ""
     lines.append(
-        "Reproduce each referenced garment faithfully: same colour, pattern, cut, material "
-        "and details as in its image. Show no other garments, no logos or text, and no "
-        "mannequin or hanger."
+        f"{keep}Reproduce each referenced garment faithfully: same colour, pattern, cut, "
+        "material and details as in its image. Show no other garments, no logos or text, and "
+        "no mannequin or hanger."
     )
     return "\n".join(lines)
 
 
 def _describe(reference: Reference) -> str:
+    """The item's category and name; its photo shows the rest."""
     details = reference.item.details
     text = f"{details.category.value}: {details.name}"
-    if details.colors:
-        text += f", {', '.join(details.colors)}"
-    if details.description.strip():
-        text += f" ({details.description.strip()})"
     if reference.image_number is not None:
         text += f", exactly as shown in image {reference.image_number}"
     return text
+
+
+def _base64(image: Image) -> str:
+    return base64.b64encode(image.data).decode("ascii")
 
 
 def _input_field(image_number: int) -> str:

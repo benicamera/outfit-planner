@@ -73,3 +73,25 @@ class FilePhotoStore:
             raise FileNotFoundError(f"no photo {ref} in {self.directory}")
         media_type, _ = mimetypes.guess_type(found[0].name)
         return Image(found[0].read_bytes(), media_type or UNKNOWN_MEDIA_TYPE)
+
+
+class FileUserPhoto:
+    """Satisfies `UserPhotoStore`. The folder holds the one photo as `<sha256>.<ext>`;
+    setting a new photo removes the old one after the new one is in place."""
+
+    def __init__(self, directory: Path) -> None:
+        self.photos = FilePhotoStore(directory)
+
+    def get(self) -> tuple[PhotoRef, Image] | None:
+        found = sorted(self.photos.directory.glob("[!.]*.*"))
+        if not found:
+            return None
+        ref = PhotoRef(found[0].name.split(".")[0])
+        return ref, self.photos.get(ref)
+
+    def put(self, photo: Image) -> PhotoRef:
+        ref = self.photos.put(photo)
+        for old in self.photos.directory.glob("[!.]*.*"):
+            if old.name.split(".")[0] != ref:
+                old.unlink()
+        return ref

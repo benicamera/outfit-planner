@@ -5,13 +5,16 @@ from dataclasses import dataclass, field
 import pytest
 
 from outfit_planner.adapters.outbound.imaging.bfl_flux import (
-    MAX_REFERENCES,
+    DEFAULT_SCENES,
+    MAX_INPUT_IMAGES,
     BflFluxImageGenerator,
+    BflSettings,
     assign_references,
     build_prompt,
 )
 from outfit_planner.application.ports import Image, ImageGenerationFailed
-from outfit_planner.domain.wardrobe import Category, ClothingItem, ItemDetails
+from outfit_planner.domain.errors import InvalidSettings
+from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode, ItemDetails
 from tests.adapters.fake_bfl import API_KEY, JPEG, FakeBfl, reply, running
 from tests.builders import EVERY_CODE, item
 
@@ -49,13 +52,8 @@ def clock() -> FakeTime:
 
 
 def generator(bfl: FakeBfl, clock: FakeTime, **options: object) -> BflFluxImageGenerator:
-    return BflFluxImageGenerator(
-        API_KEY,
-        base_url=bfl.base_url,
-        sleep=clock.sleep,
-        monotonic=clock.monotonic,
-        **options,  # type: ignore[arg-type]
-    )
+    settings = BflSettings(endpoint=bfl.base_url, **options)  # type: ignore[arg-type]
+    return BflFluxImageGenerator(API_KEY, settings, sleep=clock.sleep, monotonic=clock.monotonic)
 
 
 def photo(name: str) -> Image:
@@ -93,12 +91,61 @@ def test_renders_an_outfit_from_its_photos(bfl: FakeBfl, clock: FakeTime) -> Non
     assert body["input_image_2"] == base64.b64encode(b"photo of blue-jeans").decode()
     assert body["input_image_3"] == base64.b64encode(b"photo of white-sneakers").decode()
     assert "input_image_4" not in body
-    assert "disable_pup" not in body
+    assert body["disable_pup"] is True
     prompt = body["prompt"]
     assert isinstance(prompt, str)
-    assert "top: grey sweater, grey, exactly as shown in image 1" in prompt
-    assert "bottom: blue jeans, blue (slim fit), exactly as shown in image 2" in prompt
-    assert "shoes: white sneakers, white, exactly as shown in image 3" in prompt
+    assert "One adult stands in a bright, neutral photo studio" in prompt
+    assert "- top: grey sweater, exactly as shown in image 1\n" in prompt
+    assert "- bottom: blue jeans, exactly as shown in image 2\n" in prompt
+    assert "- shoes: white sneakers, exactly as shown in image 3\n" in prompt
+    assert "slim fit" not in prompt
+    assert "blue," not in prompt
+
+
+def test_the_user_is_image_1_and_the_items_follow(bfl: FakeBfl, clock: FakeTime) -> None:
+    me = Image(b"photo of me", "image/jpeg")
+
+    generator(bfl, clock).generate(outfit(), person=me)
+
+    [body] = bfl.submitted
+    assert body["input_image"] == base64.b64encode(b"photo of me").decode()
+    assert body["input_image_2"] == base64.b64encode(b"photo of grey-sweater").decode()
+    assert body["input_image_4"] == base64.b64encode(b"photo of white-sneakers").decode()
+    prompt = body["prompt"]
+    assert isinstance(prompt, str)
+    assert "The person from image 1 stands" in prompt
+    assert "- top: grey sweater, exactly as shown in image 2\n" in prompt
+    assert "Keep the face, hair and body of the person from image 1." in prompt
+
+
+@pytest.mark.parametrize("code", list(DressCode))
+def test_the_scene_follows_the_days_dress_code(
+    bfl: FakeBfl, clock: FakeTime, code: DressCode
+) -> None:
+    generator(bfl, clock).generate(outfit(), occasion=code)
+
+    prompt = bfl.submitted[0]["prompt"]
+    assert isinstance(prompt, str)
+    assert f"stands {DEFAULT_SCENES[code.name.lower()]}, facing" in prompt
+
+
+def test_a_scene_from_the_settings_replaces_its_default(bfl: FakeBfl, clock: FakeTime) -> None:
+    scenes = {"business": "in a glass meeting room"}
+
+    generator(bfl, clock, scenes=scenes).generate(outfit(), occasion=DressCode.BUSINESS)
+    generator(bfl, clock, scenes=scenes).generate(outfit(), occasion=DressCode.FORMAL)
+
+    first, second = (body["prompt"] for body in bfl.submitted)
+    assert isinstance(first, str) and isinstance(second, str)
+    assert "stands in a glass meeting room," in first
+    assert f"stands {DEFAULT_SCENES['formal']}," in second
+
+
+def test_the_model_and_size_come_from_the_settings(bfl: FakeBfl, clock: FakeTime) -> None:
+    generator(bfl, clock, model="flux-2-max", width=1024, height=1024).generate(outfit())
+
+    assert bfl.submit_paths == ["/v1/flux-2-max"]
+    assert (bfl.submitted[0]["width"], bfl.submitted[0]["height"]) == (1024, 1024)
 
 
 def test_polls_with_the_key_and_downloads_without_it(bfl: FakeBfl, clock: FakeTime) -> None:
@@ -187,7 +234,7 @@ def test_a_refused_submission_fails_with_the_reason(
 
 
 def test_a_wrong_key_fails(bfl: FakeBfl, clock: FakeTime) -> None:
-    wrong = BflFluxImageGenerator("bfl_wrong", base_url=bfl.base_url, sleep=clock.sleep)
+    wrong = BflFluxImageGenerator("bfl_wrong", BflSettings(endpoint=bfl.base_url), clock.sleep)
 
     with pytest.raises(ImageGenerationFailed, match="401: Not authenticated"):
         wrong.generate(outfit())
@@ -264,19 +311,27 @@ def test_an_empty_outfit_is_not_submitted(bfl: FakeBfl, clock: FakeTime) -> None
     assert bfl.submitted == []
 
 
-def test_accessories_past_the_reference_limit_are_described_in_text_only() -> None:
-    accessories = [described(f"ring-{n}", Category.ACCESSORY) for n in range(MAX_REFERENCES)]
+def test_accessories_past_the_reference_limit_are_named_in_text_only() -> None:
+    accessories = [described(f"ring-{n}", Category.ACCESSORY) for n in range(MAX_INPUT_IMAGES)]
     base = [described("dress", Category.ONE_PIECE), described("boots", Category.SHOES)]
 
     references = assign_references(accessories + base)
 
     numbered = [r for r in references if r.image_number is not None]
-    assert [r.image_number for r in numbered] == list(range(1, MAX_REFERENCES + 1))
+    assert [r.image_number for r in numbered] == list(range(1, MAX_INPUT_IMAGES + 1))
     assert [r.item.id for r in numbered[:2]] == ["dress", "boots"]
     left_out = [r.item.id for r in references if r.image_number is None]
     assert left_out == ["ring-6", "ring-7"]
-    prompt = build_prompt(references)
+    prompt = build_prompt(references, "in a studio")
     assert "accessory: ring 7\n" in prompt
+
+
+def test_the_users_photo_takes_a_reference_slot_from_the_items() -> None:
+    accessories = [described(f"ring-{n}", Category.ACCESSORY) for n in range(MAX_INPUT_IMAGES)]
+
+    references = assign_references(accessories, first=2, last=5)
+
+    assert [r.image_number for r in references] == [2, 3, 4, 5, None, None, None, None]
 
 
 @pytest.mark.parametrize(
@@ -286,11 +341,17 @@ def test_accessories_past_the_reference_limit_are_described_in_text_only() -> No
         {"height": 32},
         {"width": 4096, "height": 4096},
         {"output_format": "webp"},
+        {"endpoint": "ftp://api.bfl.ai"},
+        {"model": "../v2/other"},
+        {"max_references": 9},
+        {"max_references": 0},
+        {"timeout_s": 0},
+        {"scenes": {"party": "on a dance floor"}},
     ],
 )
 def test_impossible_settings_are_refused(options: dict[str, object]) -> None:
-    with pytest.raises(ValueError):
-        BflFluxImageGenerator(API_KEY, **options)  # type: ignore[arg-type]
+    with pytest.raises(InvalidSettings):
+        BflSettings(**options)  # type: ignore[arg-type]
 
 
 def test_a_key_is_required() -> None:
@@ -298,7 +359,7 @@ def test_a_key_is_required() -> None:
         BflFluxImageGenerator("")
 
 
-def test_prompt_upsampling_can_be_turned_off(bfl: FakeBfl, clock: FakeTime) -> None:
-    generator(bfl, clock, prompt_upsampling=False).generate(outfit())
+def test_prompt_upsampling_can_be_turned_on(bfl: FakeBfl, clock: FakeTime) -> None:
+    generator(bfl, clock, prompt_upsampling=True).generate(outfit())
 
-    assert bfl.submitted[0]["disable_pup"] is True
+    assert "disable_pup" not in bfl.submitted[0]

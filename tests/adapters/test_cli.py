@@ -285,3 +285,24 @@ def test_a_name_that_is_not_valid_text_is_refused_before_anything_is_stored(
 
     assert exit_.value.code == 2
     assert not (tmp_path / "data" / "photos").exists()
+
+
+def test_me_sets_the_photo_that_outfit_images_show(cli: Cli, tmp_path: Path) -> None:
+    photo = tmp_path / "me.jpg"
+    photo.write_bytes(b"\xff\xd8\xffme")
+
+    result = cli("me", str(photo))
+
+    assert result.code == 0
+    stored = list((tmp_path / "data" / "user").iterdir())
+    assert [path.read_bytes() for path in stored] == [b"\xff\xd8\xffme"]
+
+
+def test_me_refuses_a_file_that_is_not_an_image(cli: Cli, tmp_path: Path) -> None:
+    notes = tmp_path / "me.txt"
+    notes.write_text("me")
+
+    result = cli("me", str(notes))
+
+    assert result.code == 1
+    assert "not an image" in result.err

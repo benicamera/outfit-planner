@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from outfit_planner.adapters.outbound.imaging.bfl_flux import BflSettings
 from outfit_planner.config import Location, Settings, load_settings, parse_settings, save_settings
 from outfit_planner.domain.curation import CurationSettings
 from outfit_planner.domain.errors import InvalidSettings
@@ -88,6 +89,18 @@ def test_whole_numbers_are_accepted_for_weights() -> None:
         {"location": {"latitude": "52.52", "longitude": 13.41, "timezone": "Europe/Berlin"}},
         {"location": {"latitude": 52.52, "longitude": 13.41}},
         {"location": {"latitude": 52.52, "longitude": 13.41, "timezone": "UTC", "city": "x"}},
+        {"imaging": "flux"},
+        {"imaging": {"api_key": "bfl_secret"}},
+        {"imaging": {"model": 2}},
+        {"imaging": {"width": 768.5}},
+        {"imaging": {"width": True}},
+        {"imaging": {"width": 770}},
+        {"imaging": {"prompt_upsampling": "yes"}},
+        {"imaging": {"timeout_s": "slow"}},
+        {"imaging": {"max_references": 9}},
+        {"imaging": {"scenes": {"business": 1}}},
+        {"imaging": {"scenes": {"party": "on a dance floor"}}},
+        {"imaging": {"scenes": []}},
     ],
 )
 def test_a_wrong_file_is_rejected(raw: object) -> None:
@@ -121,3 +134,36 @@ def test_the_file_is_readable_json(tmp_path: Path) -> None:
         "longitude": 13.41,
         "timezone": "Europe/Berlin",
     }
+
+
+def test_the_imaging_section_is_read() -> None:
+    raw = {
+        "imaging": {
+            "endpoint": "https://api.eu.bfl.ai",
+            "model": "flux-2-max",
+            "max_references": 6,
+            "width": 1024,
+            "prompt_upsampling": True,
+            "timeout_s": 60,
+            "scenes": {"business": "in a glass meeting room"},
+        }
+    }
+
+    assert parse_settings(raw).imaging == BflSettings(
+        endpoint="https://api.eu.bfl.ai",
+        model="flux-2-max",
+        max_references=6,
+        width=1024,
+        prompt_upsampling=True,
+        timeout_s=60.0,
+        scenes={"business": "in a glass meeting room"},
+    )
+
+
+def test_saved_imaging_settings_load_back_equal(tmp_path: Path) -> None:
+    settings = Settings(imaging=BflSettings(model="flux-2-max", output_format="png"))
+    path = tmp_path / "settings.json"
+
+    save_settings(path, settings)
+
+    assert load_settings(path) == settings

@@ -8,7 +8,7 @@ from typing import Protocol
 from outfit_planner.domain.context import Appointment, CurationContext, DailyWeather
 from outfit_planner.domain.outfit import OutfitKey
 from outfit_planner.domain.suggestion import Candidate, DailySuggestion
-from outfit_planner.domain.wardrobe import ClothingItem, ItemId, PhotoRef
+from outfit_planner.domain.wardrobe import ClothingItem, DressCode, ItemId, PhotoRef
 
 
 @dataclass(frozen=True)
@@ -68,8 +68,16 @@ class OutfitCurator(Protocol):
 
 
 class OutfitImageGenerator(Protocol):
-    def generate(self, items: Sequence[tuple[ClothingItem, Image]]) -> Image:
-        """Renders the outfit from its items and their photos. Raises `ImageGenerationFailed`."""
+    def generate(
+        self,
+        items: Sequence[tuple[ClothingItem, Image]],
+        occasion: DressCode | None = None,
+        person: Image | None = None,
+    ) -> Image:
+        """Renders the outfit from its items and their photos, worn by the person in `person`
+        when there is a photo of them, in a scene that suits `occasion` (the dress code the
+        day's appointments ask for; `None` when there are none). Raises
+        `ImageGenerationFailed`."""
         ...
 
 
@@ -85,6 +93,18 @@ class ItemPhotoStore(Protocol):
         ...
 
     def get(self, ref: PhotoRef) -> Image: ...
+
+
+class UserPhotoStore(Protocol):
+    """The one photo of the user, which outfit images show wearing the outfit."""
+
+    def get(self) -> tuple[PhotoRef, Image] | None:
+        """The photo and the hash of its bytes, or None when the user has set none."""
+        ...
+
+    def put(self, photo: Image) -> PhotoRef:
+        """Replaces the photo and returns the hash of its bytes."""
+        ...
 
 
 class Clock(Protocol):

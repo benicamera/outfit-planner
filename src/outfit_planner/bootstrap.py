@@ -8,7 +8,7 @@ from pathlib import Path
 from outfit_planner.adapters.outbound.calendar.unavailable import NoCalendar
 from outfit_planner.adapters.outbound.clock import SystemClock
 from outfit_planner.adapters.outbound.persistence.json_files import JsonSuggestions, JsonWardrobe
-from outfit_planner.adapters.outbound.storage.files import FilePhotoStore
+from outfit_planner.adapters.outbound.storage.files import FilePhotoStore, FileUserPhoto
 from outfit_planner.adapters.outbound.weather.open_meteo import NoWeather, OpenMeteoWeather
 from outfit_planner.application.curate_day import CurateDay
 from outfit_planner.application.ports import (
@@ -18,7 +18,7 @@ from outfit_planner.application.ports import (
     WeatherProvider,
 )
 from outfit_planner.application.reroll_day import RerollDay
-from outfit_planner.application.wardrobe import AddItem, RetireItem, WashItem
+from outfit_planner.application.wardrobe import AddItem, RetireItem, SetUserPhoto, WashItem
 from outfit_planner.application.wear import ChooseOutfit, RecordWornOutfit
 from outfit_planner.config import Settings, load_settings
 from outfit_planner.domain.curation import RuleBasedCurator
@@ -35,6 +35,7 @@ class App:
     add_item: AddItem
     retire_item: RetireItem
     wash_item: WashItem
+    set_user_photo: SetUserPhoto
     wardrobe: WardrobeRepository
     suggestions: SuggestionRepository
     weather: WeatherProvider
@@ -42,7 +43,8 @@ class App:
 
 
 def build_app(data_dir: Path) -> App:
-    """Wires the app over a data folder: `settings.json`, `wardrobe.json`, `days/`, `photos/`."""
+    """Wires the app over a data folder: `settings.json`, `wardrobe.json`, `days/`, `photos/`
+    and `user/` (the photo of the user that outfit images show)."""
     settings_file = data_dir / "settings.json"
     settings = load_settings(settings_file) if settings_file.exists() else Settings()
     location = settings.location
@@ -63,6 +65,7 @@ def build_app(data_dir: Path) -> App:
         add_item=AddItem(wardrobe, photos),
         retire_item=RetireItem(wardrobe),
         wash_item=WashItem(wardrobe),
+        set_user_photo=SetUserPhoto(FileUserPhoto(data_dir / "user")),
         wardrobe=wardrobe,
         suggestions=suggestions,
         weather=weather,

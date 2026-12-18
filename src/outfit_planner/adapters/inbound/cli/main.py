@@ -113,6 +113,11 @@ def _wash(app: App, args: argparse.Namespace) -> str:
 # Arguments, parsed at the boundary.
 
 
+def _me(app: App, args: argparse.Namespace) -> str:
+    app.set_user_photo(_photo(args.photo))
+    return "outfit images will show you wearing each outfit"
+
+
 def _day(app: App, text: str | None) -> date:
     if text is None:
         return app.clock.today()
@@ -227,4 +232,6 @@ def _parser() -> argparse.ArgumentParser:
     retire.add_argument("item", metavar="ITEM", help="an item id or its prefix")
     wash = command("wash", _wash, "wash an item by hand", dated)
     wash.add_argument("item", metavar="ITEM", help="an item id or its prefix")
+    me = command("me", _me, "set a photo of you, which outfit images show wearing the outfit")
+    me.add_argument("photo", type=Path, help="an image file of you, ideally full-body")
     return parser

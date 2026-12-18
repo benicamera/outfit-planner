@@ -12,7 +12,7 @@ from outfit_planner.domain.context import Appointment, CurationContext, DailyWea
 from outfit_planner.domain.errors import ItemNotFound
 from outfit_planner.domain.outfit import OutfitKey
 from outfit_planner.domain.suggestion import Candidate, DailySuggestion
-from outfit_planner.domain.wardrobe import ClothingItem, ItemId, PhotoRef
+from outfit_planner.domain.wardrobe import ClothingItem, DressCode, ItemId, PhotoRef
 
 
 class InMemoryWardrobe:
@@ -86,9 +86,18 @@ class FakeImageGenerator:
     received: list[list[tuple[ItemId, Image]]] = field(
         default_factory=list[list[tuple[ItemId, Image]]]
     )
+    scenes: list[tuple[DressCode | None, Image | None]] = field(
+        default_factory=list[tuple[DressCode | None, Image | None]]
+    )
 
-    def generate(self, items: Sequence[tuple[ClothingItem, Image]]) -> Image:
+    def generate(
+        self,
+        items: Sequence[tuple[ClothingItem, Image]],
+        occasion: DressCode | None = None,
+        person: Image | None = None,
+    ) -> Image:
         self.received.append([(item.id, photo) for item, photo in items])
+        self.scenes.append((occasion, person))
         ids = frozenset(item.id for item, _ in items)
         if ids in self.failing:
             raise ImageGenerationFailed("model unavailable")
@@ -117,6 +126,21 @@ class InMemoryPhotoStore:
 
     def get(self, ref: PhotoRef) -> Image:
         return self.photos[ref]
+
+
+class InMemoryUserPhoto:
+    def __init__(self, photo: Image | None = None) -> None:
+        self.photo: tuple[PhotoRef, Image] | None = None
+        if photo is not None:
+            self.put(photo)
+
+    def get(self) -> tuple[PhotoRef, Image] | None:
+        return self.photo
+
+    def put(self, photo: Image) -> PhotoRef:
+        ref = PhotoRef(hashlib.sha256(photo.data).hexdigest())
+        self.photo = (ref, photo)
+        return ref
 
 
 @dataclass

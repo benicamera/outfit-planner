@@ -23,9 +23,9 @@ Stack decisions so far:
 | Appointments | a private ICS feed URL (works for Google, Outlook, iCloud) |
 | Outfit images | Black Forest Labs API, FLUX.2 [pro], with the item photos as reference images |
 | UI | CLI (argparse); the web framework is still undecided |
-| Database | JSON files in a data folder (`wardrobe.json`, `days/`, `photos/`), chosen for the CLI |
+| Database | JSON files in a data folder (`wardrobe.json`, `days/`, `photos/`, `user/`), chosen for the CLI |
 
-The domain and application layers are tested with the in-memory fakes in `tests/fakes.py`. The adapters so far are the CLI, file storage (JSON files and photos), the Open-Meteo weather, the system clock and the BFL FLUX.2 [pro] image generator (`adapters/outbound/imaging/bfl_flux.py`, tested against a local fake of the API in `tests/adapters/fake_bfl.py`). The calendar adapter and a file-backed image store do not exist yet, and the image generator is not wired into the composition root. Do not assume the web framework: ask, or record the decision here once it is made.
+The domain and application layers are tested with the in-memory fakes in `tests/fakes.py`. The adapters so far are the CLI, file storage (JSON files and photos), the Open-Meteo weather, the system clock and the BFL FLUX.2 [pro] image generator (`adapters/outbound/imaging/bfl_flux.py`, tested against a local fake of the API in `tests/adapters/fake_bfl.py`). Its settings are the `imaging` section of `settings.json`; the BFL API key is a secret and stays out of it. The calendar adapter and a file-backed image store do not exist yet, and the image generator is not wired into the composition root. Do not assume the web framework: ask, or record the decision here once it is made.
 
 ## Architecture: hexagonal (ports and adapters)
 

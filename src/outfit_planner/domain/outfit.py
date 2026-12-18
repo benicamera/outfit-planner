@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import NewType
 
 from outfit_planner.domain.errors import InvalidOutfit
-from outfit_planner.domain.wardrobe import Category, ClothingItem, ItemId
+from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode, ItemId, PhotoRef
 
 OutfitKey = NewType("OutfitKey", str)
 
@@ -37,7 +37,18 @@ class Outfit:
         return cls(tuple(sorted(ids)))
 
 
-def outfit_key(items: Iterable[ClothingItem]) -> OutfitKey:
-    """The key of an outfit's image. It changes when any item or its photo is revised."""
-    content = "\n".join(sorted(f"{item.id}@{item.revision}" for item in items))
-    return OutfitKey(hashlib.sha256(content.encode()).hexdigest())
+def outfit_key(
+    items: Iterable[ClothingItem],
+    occasion: DressCode | None = None,
+    person: PhotoRef | None = None,
+) -> OutfitKey:
+    """The key of an outfit's image. It changes when any item or its photo is revised, and
+    with the occasion the image is set in and the photo of the person who wears it, so an
+    image is reused only where it shows the same scene. Without either, the key is the
+    outfit's alone."""
+    lines = sorted(f"{item.id}@{item.revision}" for item in items)
+    if occasion is not None:
+        lines.append(f"occasion={occasion.name.lower()}")
+    if person is not None:
+        lines.append(f"person={person}")
+    return OutfitKey(hashlib.sha256("\n".join(lines).encode()).hexdigest())
