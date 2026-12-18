@@ -38,7 +38,13 @@ from outfit_planner.application.render_day_images import (
     RenderDayImages,
 )
 from outfit_planner.application.reroll_day import RerollDay
-from outfit_planner.application.wardrobe import AddItem, RetireItem, SetUserPhoto, WashItem
+from outfit_planner.application.wardrobe import (
+    AddItem,
+    GetWardrobeView,
+    RetireItem,
+    SetUserPhoto,
+    WashItem,
+)
 from outfit_planner.application.wear import ChooseOutfit, RecordWornOutfit
 from outfit_planner.config import Settings, load_settings
 from outfit_planner.domain.curation import RuleBasedCurator
@@ -64,6 +70,7 @@ class App:
     render_day_images: RenderDayImages
     collect_images: CollectImages
     day_view: GetDayView
+    wardrobe_view: GetWardrobeView
     images: FileImageStore
     photos: ItemPhotoStore
     renders_images: bool
@@ -115,6 +122,7 @@ def build_app(data_dir: Path) -> App:
         render_day_images=RenderDayImages(plan, photos, generator, images, jobs),
         collect_images=CollectImages(generator, images, jobs),
         day_view=GetDayView(plan, suggestions, wardrobe, images, jobs),
+        wardrobe_view=GetWardrobeView(wardrobe, suggestions),
         images=images,
         photos=photos,
         renders_images=not isinstance(generator, NoImageGenerator),

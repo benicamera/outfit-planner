@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Add an item{% endblock %}
+{% block main %}
+<div class="page">
+<h1>Add an item</h1>
+<p class="lead">Every item needs a photo. It shows the item in the wardrobe and guides the pictures of your outfits.</p>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<form class="form" method="post" action="{{ url_for('add_item') }}" enctype="multipart/form-data">
+<div class="field">
+<label for="photo">Photo</label>
+<input id="photo" name="photo" type="file" accept="{{ accept }}" required>
+{% if error %}<small>Choose the photo again.</small>{% endif %}
+</div>
+<div class="field">
+<label for="name">Name</label>
+<input id="name" name="name" type="text" value="{{ form.get('name', '') }}" required>
+</div>
+<div class="field">
+<label for="category">Kind</label>
+<select id="category" name="category" required>
+<option value="">Choose…</option>
+{% for category in categories %}<option value="{{ category.value }}"{% if form.get('category') == category.value %} selected{% endif %}>{{ category.value|capitalize }}</option>
+{% endfor %}
+</select>
+</div>
+<div class="field">
+<label for="warmth">Warmth</label>
+<select id="warmth" name="warmth">
+{% for warmth in warmths %}<option value="{{ warmth }}"{% if form.get('warmth', '3') == warmth|string %} selected{% endif %}>{{ warmth }}{% if loop.first %}, very light{% elif loop.last %}, very warm{% endif %}</option>
+{% endfor %}
+</select>
+</div>
+<fieldset>
+<legend>Suits</legend>
+{% for code in dress_codes %}<label class="check"><input type="checkbox" name="dress_code" value="{{ code.name|lower }}"{% if code.name|lower in form.getlist('dress_code') %} checked{% endif %}>{{ (code|dress_code_name)|capitalize }}</label>
+{% endfor %}
+</fieldset>
+<div class="field">
+<label for="colors">Colours</label>
+<input id="colors" name="colors" type="text" value="{{ form.get('colors', '') }}" aria-describedby="colors-hint">
+<small id="colors-hint">Separate them with commas.</small>
+</div>
+<div class="field">
+<label for="description">Description</label>
+<textarea id="description" name="description">{{ form.get('description', '') }}</textarea>
+</div>
+<label class="check"><input type="checkbox" name="waterproof"{% if 'waterproof' in form %} checked{% endif %}>Waterproof</label>
+<fieldset>
+<legend>Washing</legend>
+<div class="wash-fields">
+<div class="field"><label for="wash_wears">Wears before a wash</label><input id="wash_wears" name="wash_wears" type="number" min="1" inputmode="numeric" value="{{ form.get('wash_wears', '') }}"></div>
+<div class="field"><label for="wash_days">Days in the wash</label><input id="wash_days" name="wash_days" type="number" min="0" inputmode="numeric" value="{{ form.get('wash_days', '') }}"></div>
+</div>
+<small>Leave both empty for items that never go to the wash, such as shoes.</small>
+</fieldset>
+<div class="actions">
+<button class="button">Add item</button>
+<a href="{{ url_for('wardrobe') }}">Cancel</a>
+</div>
+</form>
+</div>
+{% endblock %}

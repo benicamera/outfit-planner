@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Wardrobe{% endblock %}
+{% block main %}
+<div class="wardrobe-head">
+<div>
+<h1>Wardrobe</h1>
+<p class="count">{{ total|wardrobe_count(washing) }}</p>
+</div>
+<a class="button" href="{{ url_for('new_item') }}">Add an item</a>
+</div>
+
+<nav class="filters" aria-label="Filter by type">
+{% for each in filters %}<a class="pill" href="{{ url_for('wardrobe', type=each.value or None) }}"{% if each == chosen %} aria-current="true"{% endif %}>{{ each.label }}</a>
+{% endfor %}
+</nav>
+
+{% if entries %}
+<div class="grid">
+{% for entry in entries %}
+{% set item = entry.item %}
+<article class="item{% if entry.in_wash_until %} washing{% endif %}">
+<div class="item-photo"><img src="{{ url_for('photo', ref=item.photo) }}" alt="Photo of {{ item.details.name }}" loading="lazy"></div>
+<div class="item-text">
+<h2>{{ item.details.name }}</h2>
+<p class="meta">{{ item|item_meta }}</p>
+{% if entry.in_wash_until %}<p class="wash"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 10h17l-2 9.5h-13z"/><path d="M7 6.2c1.5-1.2 2.5 1.2 4 0s2.5 1.2 4 0 2-.8 2.5-.4"/></svg>In the wash until {{ entry.in_wash_until|short_date }}</p>{% endif %}
+</div>
+<div class="item-actions">
+{% if item.details.wash %}<form method="post" action="{{ url_for('wash', item_id=item.id) }}"><input type="hidden" name="type" value="{{ chosen.value }}"><button class="text-button">Mark as washed</button></form>{% endif %}
+<form method="post" action="{{ url_for('retire', item_id=item.id) }}" data-confirm="Retire {{ item.details.name }}? It will not be suggested again."><input type="hidden" name="type" value="{{ chosen.value }}"><button class="text-button">Retire</button></form>
+</div>
+</article>
+{% endfor %}
+</div>
+{% elif total %}
+<p class="lead">No items here.</p>
+{% else %}
+<p class="lead">Your wardrobe is empty. Add each item you wear with a photo of it, and your outfits are put together from them.</p>
+{% endif %}
+{% endblock %}
