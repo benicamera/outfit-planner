@@ -197,3 +197,91 @@ def test_a_wrong_command_line_is_a_usage_error(cli: Cli) -> None:
         cli("choose", "4", "--date", DAY)
 
     assert exit_.value.code == 2
+
+
+def _settings_not_utf8(data: Path) -> None:
+    (data / "settings.json").write_bytes(b'\xff\xfe{"location": {}}')
+
+
+def _settings_a_folder(data: Path) -> None:
+    (data / "settings.json").mkdir()
+
+
+def _settings_huge_number(data: Path) -> None:
+    (data / "settings.json").write_text('{"curation": {"taste_weight": 1' + "0" * 400 + "}}")
+
+
+def _settings_deeply_nested(data: Path) -> None:
+    (data / "settings.json").write_text("[" * 100_000 + "]" * 100_000)
+
+
+def _wardrobe_deeply_nested(data: Path) -> None:
+    (data / "wardrobe.json").write_text("[" * 100_000 + "]" * 100_000)
+
+
+def _wardrobe_a_folder(data: Path) -> None:
+    (data / "wardrobe.json").mkdir()
+
+
+def _day_a_folder(data: Path) -> None:
+    (data / "days" / f"{DAY}.json").mkdir(parents=True)
+
+
+def _photos_a_file(data: Path) -> None:
+    (data / "photos").write_text("not a folder")
+
+
+def _data_dir_a_file(data: Path) -> None:
+    data.rmdir()
+    data.write_text("not a folder")
+
+
+@pytest.mark.parametrize(
+    ("damage", "command"),
+    [
+        (_settings_not_utf8, "items"),
+        (_settings_a_folder, "items"),
+        (_settings_huge_number, "items"),
+        (_settings_deeply_nested, "items"),
+        (_wardrobe_deeply_nested, "items"),
+        (_wardrobe_a_folder, "items"),
+        (_day_a_folder, "today"),
+        (_photos_a_file, "add"),
+        (_data_dir_a_file, "items"),
+        (_data_dir_a_file, "add"),
+    ],
+)
+def test_a_damaged_data_folder_is_an_error_not_a_crash(
+    cli: Cli, tmp_path: Path, damage: Callable[[Path], None], command: str
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    damage(data)
+    photo = tmp_path / "item.png"
+    photo.write_bytes(PNG)
+    argv = {
+        "items": ["items"],
+        "today": ["today", "--date", DAY],
+        "add": ["add", "tee", "--category", "top", "--warmth", "1", "--dress-code", "casual",
+                "--photo", str(photo)],
+    }[command]  # fmt: skip
+
+    result = cli(*argv)
+
+    assert (result.code, result.out) == (1, "")
+    assert result.err.startswith("error: ")
+
+
+def test_a_name_that_is_not_valid_text_is_refused_before_anything_is_stored(
+    cli: Cli, tmp_path: Path
+) -> None:
+    photo = tmp_path / "item.png"
+    photo.write_bytes(PNG)
+    name = b"gr\xfcn".decode("utf-8", "surrogateescape")
+
+    with pytest.raises(SystemExit) as exit_:
+        cli("add", name, "--category", "top", "--warmth", "1", "--dress-code", "casual",
+            "--photo", str(photo))  # fmt: skip
+
+    assert exit_.value.code == 2
+    assert not (tmp_path / "data" / "photos").exists()

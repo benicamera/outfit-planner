@@ -18,6 +18,7 @@ from outfit_planner.adapters.inbound.cli.format import (
     item_order,
 )
 from outfit_planner.adapters.outbound.persistence.json_files import CorruptStore
+from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.ports import Image, SourceUnavailable, WardrobeRepository
 from outfit_planner.bootstrap import App, build_app
 from outfit_planner.domain.errors import DayNotFound, DomainError, ItemNotFound
@@ -42,12 +43,16 @@ Command = Callable[[App, argparse.Namespace], str]
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        print(args.run(build_app(args.data_dir), args))
+        with folder_lock(args.data_dir):
+            print(args.run(build_app(args.data_dir), args))
     except DayNotFound as error:
         print(f"error: {error} has no outfits yet, run `today` first", file=sys.stderr)
         return 1
     except (CliError, DomainError, CorruptStore) as error:
         print(f"error: {error}", file=sys.stderr)
+        return 1
+    except OSError as error:
+        print(f"error: {error.strerror}: {error.filename}", file=sys.stderr)
         return 1
     return 0
 
@@ -135,6 +140,16 @@ def _resolve(wardrobe: WardrobeRepository, ref: str) -> ItemId:
     return item.id
 
 
+def _text(value: str) -> str:
+    """An argument that is valid text. A terminal in another encoding can pass bytes that
+    are not, which would only fail later, when the item is written."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not valid UTF-8 text") from None
+    return value
+
+
 def _photo(path: Path) -> Image:
     media_type, _ = mimetypes.guess_type(path.name)
     if media_type is None or not media_type.startswith("image/"):
@@ -190,7 +205,7 @@ def _parser() -> argparse.ArgumentParser:
     command("weather", _weather, "show the day's forecast", dated)
     command("items", _items, "list the active items")
     add = command("add", _add, "add an item with its photo and print its id")
-    add.add_argument("name")
+    add.add_argument("name", type=_text)
     add.add_argument("--category", required=True, choices=[each.value for each in Category])
     add.add_argument("--warmth", required=True, type=int, help="1 (very light) to 5 (very warm)")
     add.add_argument(
@@ -201,8 +216,10 @@ def _parser() -> argparse.ArgumentParser:
         help="repeat for each dress code the item suits",
     )
     add.add_argument("--photo", required=True, type=Path, help="an image file of the item")
-    add.add_argument("--color", action="append", default=[], help="repeat for each colour")
-    add.add_argument("--description", default="")
+    add.add_argument(
+        "--color", action="append", type=_text, default=[], help="repeat for each colour"
+    )
+    add.add_argument("--description", type=_text, default="")
     add.add_argument("--waterproof", action="store_true")
     add.add_argument("--wash-wears", type=int, metavar="N", help="wears before it is washed")
     add.add_argument("--wash-days", type=int, metavar="D", help="days the wash takes")

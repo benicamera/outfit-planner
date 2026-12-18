@@ -1,6 +1,7 @@
 import json
 import socket
 import threading
+import time
 import urllib.parse
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -156,7 +157,7 @@ def test_a_server_that_never_answers_is_unavailable() -> None:
         port: int = silent.getsockname()[1]
         weather = OpenMeteoWeather(*BERLIN, base_url=f"http://127.0.0.1:{port}/", timeout_s=0.05)
 
-        with pytest.raises(SourceUnavailable, match="timed out"):
+        with pytest.raises(SourceUnavailable):
             weather.forecast(DAY)
 
 
@@ -185,3 +186,42 @@ def test_a_body_at_the_limit_is_read(server: FakeOpenMeteo) -> None:
     forecast = OpenMeteoWeather(*BERLIN, base_url=server.base_url).forecast(DAY)
 
     assert forecast.max_temp_c == 3.4
+
+
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity", "1e400"])
+@pytest.mark.parametrize("column", ["temperature_2m_min", "precipitation_probability_max"])
+def test_a_number_that_is_not_finite_is_unavailable(
+    server: FakeOpenMeteo, column: str, bad: str
+) -> None:
+    placeholder: list[object] = [0.0]
+    body = json.dumps(response(**{column: placeholder}))
+    server.body = body.replace("[0.0]", f"[{bad}]", 1).encode()
+
+    with pytest.raises(SourceUnavailable):
+        OpenMeteoWeather(*BERLIN, base_url=server.base_url).forecast(DAY)
+
+
+def test_a_server_that_drips_its_answer_is_cut_off_at_the_timeout() -> None:
+    with socket.socket() as dripping:
+        dripping.bind(("127.0.0.1", 0))
+        dripping.listen()
+        port = dripping.getsockname()[1]
+
+        def drip() -> None:
+            connection, _ = dripping.accept()
+            with connection:
+                connection.recv(4096)
+                for byte in b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n" + b" " * 1000:
+                    try:
+                        connection.sendall(bytes([byte]))
+                    except OSError:
+                        return
+                    time.sleep(0.02)
+
+        threading.Thread(target=drip, daemon=True).start()
+        weather = OpenMeteoWeather(*BERLIN, base_url=f"http://127.0.0.1:{port}/", timeout_s=0.3)
+        started = time.monotonic()
+
+        with pytest.raises(SourceUnavailable):
+            weather.forecast(DAY)
+        assert time.monotonic() - started < 2

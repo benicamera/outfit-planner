@@ -96,9 +96,14 @@ class ClothingItem:
         return dataclasses.replace(self, retired=True)
 
     def wash(self, day: date) -> ClothingItem:
-        """Washes the item by hand on `day`. The revision stays, so its images stay valid."""
+        """Washes the item by hand on `day`. The revision stays, so its images stay valid.
+
+        Only the latest hand wash is kept, so recording an older one changes nothing.
+        """
         if self.details.wash is None:
             raise InvalidItem(f"{self.details.name} has no wash cycle")
+        if self.washed_on is not None and self.washed_on >= day:
+            return self
         return dataclasses.replace(self, washed_on=day)
 
     def in_laundry(self, worn_on: Iterable[date], day: date) -> bool:

@@ -99,3 +99,9 @@ def test_washing_keeps_the_revision() -> None:
 def test_an_item_without_a_wash_cycle_cannot_be_washed() -> None:
     with pytest.raises(InvalidItem):
         item("shoes", Category.SHOES).wash(on(10))
+
+
+def test_recording_an_older_wash_keeps_the_later_one() -> None:
+    washed = SHIRT.wash(on(24)).wash(on(10))
+
+    assert washed.in_laundry([], on(24))
