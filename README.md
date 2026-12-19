@@ -2,7 +2,7 @@
 
 A web app that suggests what to wear. Every day it curates three outfits for you from your own clothing collection, and shows each one as an AI-generated image.
 
-> **Status:** early development. You can use the app from a terminal or from a web page on your own machine. Outfit images are drawn with FLUX.2 [pro] once you give the app a BFL API key. Appointments are not read yet.
+> **Status:** early development. You can use the app from a terminal or from a web page on your own machine. Outfit images are drawn with FLUX.2 [pro] once you give the app a BFL API key. Appointments come from your calendar once you give the app its private ICS link.
 
 ## How it works
 
@@ -25,6 +25,7 @@ The app follows **hexagonal architecture** (ports and adapters): the domain and 
 - Command line: argparse
 - Storage: JSON files in a data folder
 - Weather: [Open-Meteo](https://open-meteo.com)
+- Appointments: your calendar's private ICS feed
 - Web UI: Flask with Jinja templates
 - Tooling: uv, pytest, Playwright (browser tests), ruff, pyright
 
@@ -68,7 +69,16 @@ To get the weather, put your location in `settings.json` in the data folder:
 }
 ```
 
-The time zone also decides which day is today. Without a location, the outfits are curated without the weather. Appointments are not read yet.
+The time zone also decides which day is today. Without a location, the outfits are curated without the weather.
+
+To fit the outfits to your appointments, give the app your calendar's private ICS link. Google Calendar calls it the secret address in iCal format. Outlook and iCloud give you one when you publish or share a calendar. A `webcal://` link works too.
+
+Anyone who has the link can read your calendar, so it does not go in `settings.json`. Do one of these:
+
+- Set the environment variable `OUTFIT_PLANNER_CALENDAR_URL` to the link.
+- Write the link to the file `calendar_url` in the data folder, and make the file readable only by you. Scheduled runs do not see your shell's environment, so they need the file.
+
+The app reads the day's events in your location's time zone, or in this machine's local time without a location. To set the dress code of an event, add a line such as `Dress code: smart casual` to its description. Otherwise the app guesses the dress code from words in the title. Without a link, or when the feed cannot be read, the outfits are curated without appointments.
 
 ## License
 

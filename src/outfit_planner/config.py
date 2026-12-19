@@ -12,7 +12,7 @@ plus `none` for a day without appointments; a scene left out keeps its default) 
 `prompt_template`, the prompt sent to the model with the placeholders `{wearer}`, `{scene}`,
 `{items}` (required) and `{keep_person}`. The template may be one text or, easier to edit, a
 list of lines, which are joined with line breaks; it is saved as a list of lines. The BFL
-API key is a secret and never goes in this file.
+API key and the calendar feed URL are secrets and never go in this file.
 """
 
 from __future__ import annotations

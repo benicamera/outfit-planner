@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import http.client
 import json
 import math
-import threading
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Mapping
 from datetime import date
-from typing import IO, cast
+from typing import cast
 
+from outfit_planner.adapters.outbound.http_fetch import fetch
 from outfit_planner.application.ports import SourceUnavailable
 from outfit_planner.domain.context import DailyWeather
 from outfit_planner.domain.errors import InvalidWeather
@@ -22,6 +19,7 @@ MAX_TEMP = "temperature_2m_max"
 RAIN = "precipitation_probability_max"
 WIND = "wind_speed_10m_max"
 CODE = "weather_code"
+SOURCE = "Open-Meteo"
 DAILY = (MIN_TEMP, MAX_TEMP, RAIN, WIND, CODE)
 MAX_BODY_BYTES = 1024 * 1024
 """A one-day forecast is about 1 KB, so anything near this is not a forecast."""
@@ -87,7 +85,12 @@ class OpenMeteoWeather:
                 "daily": ",".join(DAILY),
             }
         )
-        return parse_forecast(_get_json(f"{self.base_url}?{query}", self.timeout_s), day)
+        body = fetch(f"{self.base_url}?{query}", SOURCE, self.timeout_s, MAX_BODY_BYTES, _reason)
+        try:
+            raw: object = json.loads(body)
+        except ValueError as error:
+            raise SourceUnavailable(f"Open-Meteo did not answer in JSON: {error}") from error
+        return parse_forecast(raw, day)
 
 
 class NoWeather:
@@ -117,59 +120,14 @@ def parse_forecast(raw: object, day: date) -> DailyWeather:
         raise SourceUnavailable(f"Open-Meteo sent an impossible forecast: {error}") from error
 
 
-def _get_json(url: str, timeout_s: float) -> object:
-    """Fetches in a daemon thread, so a server that keeps sending slowly cannot hold the
-    caller past `timeout_s`: the socket timeout only bounds each read."""
-    outcome: list[object] = []
-
-    def fetch() -> None:
-        try:
-            outcome.append(_fetch_json(url, timeout_s))
-        except SourceUnavailable as error:
-            outcome.append(error)
-
-    worker = threading.Thread(target=fetch, daemon=True)
-    worker.start()
-    worker.join(timeout_s)
-    if not outcome:
-        raise SourceUnavailable(f"Open-Meteo did not answer within {timeout_s:g} s")
-    if isinstance(outcome[0], SourceUnavailable):
-        raise outcome[0]
-    return outcome[0]
-
-
-def _fetch_json(url: str, timeout_s: float) -> object:
-    try:
-        with urllib.request.urlopen(url, timeout=timeout_s) as response:
-            body = _read_limited(response)
-    except urllib.error.HTTPError as error:
-        raise SourceUnavailable(f"Open-Meteo answered {error.code}: {_reason(error)}") from error
-    except urllib.error.URLError as error:
-        raise SourceUnavailable(f"Open-Meteo is unreachable: {error.reason}") from error
-    except (OSError, http.client.HTTPException) as error:
-        raise SourceUnavailable(f"Open-Meteo is unreachable: {error}") from error
-    if body is None:
-        raise SourceUnavailable(f"Open-Meteo sent more than {MAX_BODY_BYTES} bytes")
-    try:
-        return json.loads(body)
-    except ValueError as error:
-        raise SourceUnavailable(f"Open-Meteo did not answer in JSON: {error}") from error
-
-
-def _read_limited(response: IO[bytes]) -> bytes | None:
-    """The body, or None when it is longer than `MAX_BODY_BYTES`."""
-    body = response.read(MAX_BODY_BYTES + 1)
-    return None if len(body) > MAX_BODY_BYTES else body
-
-
-def _reason(error: urllib.error.HTTPError) -> str:
+def _reason(body: bytes) -> str | None:
     """Open-Meteo explains a refusal as `{"error": true, "reason": "..."}`."""
     try:
-        body: object = json.loads(_read_limited(error) or b"")
-    except (ValueError, OSError):
-        return str(error.reason)
-    reason = cast(dict[str, object], body).get("reason") if isinstance(body, dict) else None
-    return reason if isinstance(reason, str) else str(error.reason)
+        parsed: object = json.loads(body)
+    except ValueError:
+        return None
+    reason = cast(dict[str, object], parsed).get("reason") if isinstance(parsed, dict) else None
+    return reason if isinstance(reason, str) else None
 
 
 def _object(value: object, where: str) -> dict[str, object]:
