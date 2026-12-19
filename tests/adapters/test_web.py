@@ -249,6 +249,52 @@ def test_a_request_for_another_host_name_is_refused(
     assert response.status_code == 400
 
 
+@pytest.mark.parametrize(
+    "fetch",
+    [
+        {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "image"},
+        {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"},
+        {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe"},
+        {"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "script"},
+    ],
+)
+@pytest.mark.parametrize("url", ["/", "/images/status"])
+def test_another_site_cannot_load_today_in_the_background(
+    items: dict[str, ClothingItem], data: Path, bfl: FakeBfl, url: str, fetch: dict[str, str]
+) -> None:
+    client = create_app(data).test_client()
+
+    response = client.get(url, headers=fetch)
+
+    assert response.status_code == 403
+    assert build_app(data).suggestions.get(date.today()) is None
+    assert bfl.submitted == []
+
+
+def test_a_link_from_another_site_opens_today(
+    items: dict[str, ClothingItem], client: FlaskClient
+) -> None:
+    link = {
+        "Sec-Fetch-Site": "cross-site",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Dest": "document",
+    }
+
+    response = client.get("/", headers=link)
+
+    assert response.status_code == 200
+    assert "Outfit 1 of 3" in text(response.get_data(as_text=True))
+
+
+def test_the_page_itself_asks_for_the_state_of_its_pictures(
+    items: dict[str, ClothingItem], client: FlaskClient
+) -> None:
+    _page(client)
+    own = {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}
+
+    assert client.get("/images/status", headers=own).status_code == 200
+
+
 def test_wearing_an_outfit_marks_it_worn_today(
     client: FlaskClient, items: dict[str, ClothingItem], data: Path
 ) -> None:
