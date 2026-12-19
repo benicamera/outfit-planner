@@ -89,3 +89,5 @@ The project is a uv project. Update this section if the commands change.
 - Lint / format: `uv run ruff check .` and `uv run ruff format .`
 - Type check: `uv run pyright`
 - Run the app: `uv run outfit-planner --help`
+
+CI (`.github/workflows/ci.yml`, GitHub Actions) runs the lint, format check, type check and all tests, browser tests included, on every pull request and on pushes to `main`. Keep it in step with this list.
