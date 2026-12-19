@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date
 
@@ -80,8 +80,37 @@ class DailySuggestion:
 def _pick_round(
     ctx: CurationContext, candidates: Iterable[Candidate], already_offered: frozenset[Outfit]
 ) -> Round:
-    active = {item.id: item for item in ctx.available}
+    """The first three offerable candidates, at least one of them a combination never worn.
+
+    A worn candidate that would fill the last slot of a round with nothing new waits as the
+    fallback for a wardrobe that has no new combination left."""
+
+    def is_new(outfit: Outfit) -> bool:
+        return ctx.combination(outfit) not in ctx.worn_combinations
+
     picked: list[Outfit] = []
+    fallback: Outfit | None = None
+    for outfit in _offerable(ctx, candidates, already_offered):
+        last_slot = len(picked) == OUTFITS_PER_ROUND - 1
+        if last_slot and not is_new(outfit) and not any(map(is_new, picked)):
+            fallback = fallback or outfit
+            continue
+        picked.append(outfit)
+        if len(picked) == OUTFITS_PER_ROUND:
+            break
+    if len(picked) == OUTFITS_PER_ROUND - 1 and fallback is not None:
+        picked.append(fallback)
+    if len(picked) < OUTFITS_PER_ROUND:
+        raise NotEnoughOutfits(f"found {len(picked)} new outfits, need {OUTFITS_PER_ROUND}")
+    return (picked[0], picked[1], picked[2])
+
+
+def _offerable(
+    ctx: CurationContext, candidates: Iterable[Candidate], already_offered: frozenset[Outfit]
+) -> Iterator[Outfit]:
+    """Distinct valid outfits of available items, not offered earlier that day."""
+    active = {item.id: item for item in ctx.available}
+    seen = set(already_offered)
     for candidate in candidates:
         if not all(item_id in active for item_id in candidate):
             continue
@@ -89,9 +118,6 @@ def _pick_round(
             outfit = Outfit.compose(active[item_id] for item_id in candidate)
         except InvalidOutfit:
             continue
-        if outfit in already_offered or outfit in picked:
-            continue
-        picked.append(outfit)
-        if len(picked) == OUTFITS_PER_ROUND:
-            return (picked[0], picked[1], picked[2])
-    raise NotEnoughOutfits(f"found {len(picked)} new outfits, need {OUTFITS_PER_ROUND}")
+        if outfit not in seen:
+            seen.add(outfit)
+            yield outfit

@@ -7,7 +7,8 @@ from functools import cached_property
 from typing import TYPE_CHECKING
 
 from outfit_planner.domain.errors import InvalidWeather
-from outfit_planner.domain.wardrobe import ClothingItem, DressCode, ItemId
+from outfit_planner.domain.outfit import Outfit
+from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode, ItemId
 
 if TYPE_CHECKING:
     from outfit_planner.domain.suggestion import DailySuggestion
@@ -67,3 +68,13 @@ class CurationContext:
             for item in self.wardrobe
             if not item.retired and not item.in_laundry(worn_on[item.id], self.day)
         )
+
+    def combination(self, outfit: Outfit) -> Outfit:
+        """The outfit without its accessories, the way the curator composes outfits."""
+        accessories = {item.id for item in self.wardrobe if item.category is Category.ACCESSORY}
+        return Outfit(tuple(i for i in outfit.item_ids if i not in accessories))
+
+    @cached_property
+    def worn_combinations(self) -> frozenset[Outfit]:
+        """Every combination worn before `day`."""
+        return frozenset(self.combination(past.worn) for past in self.history if past.worn)

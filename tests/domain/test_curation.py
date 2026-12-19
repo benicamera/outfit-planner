@@ -167,3 +167,14 @@ def test_same_context_gives_the_same_ranking() -> None:
     ctx = context(weather=weather(3, 9, rain=60), history=[worn_day(3, A, [A, B, C])])
 
     assert ranked(ctx) == ranked(ctx)
+
+
+def test_combinations_worn_before_rank_above_the_same_items_mixed_otherwise() -> None:
+    sweater_shorts_boots = ids("sweater", "shorts", "boots")
+    dress_coat = ids("dress", "boots", "coat")
+    history = [
+        worn_day(10, A, [A, C, dress_coat]),
+        worn_day(11, sweater_shorts_boots, [sweater_shorts_boots, C, dress_coat]),
+    ]
+
+    assert set(ranked(context(history=history))[:2]) == {A, sweater_shorts_boots}

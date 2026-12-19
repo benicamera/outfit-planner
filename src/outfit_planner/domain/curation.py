@@ -111,6 +111,7 @@ class _DaySignals:
     weather: DailyWeather | None
     dress_code: DressCode | None
     item_taste: dict[ItemId, float]
+    combination_taste: dict[Outfit, float]
     rejected: frozenset[Outfit]
     recently_worn: frozenset[ItemId]
 
@@ -128,6 +129,7 @@ class _DaySignals:
             weather=ctx.weather,
             dress_code=required_dress_code(ctx.appointments, settings),
             item_taste=_item_taste(worn_days, rejected),
+            combination_taste=_combination_taste(ctx, worn_days),
             rejected=frozenset(rejected),
             recently_worn=frozenset(i for day in recent if day.worn for i in day.worn.item_ids),
         )
@@ -143,6 +145,14 @@ def _item_taste(worn_days: list[DailySuggestion], rejected: list[Outfit]) -> dic
         disliked = turned_down[item_id] / len(rejected) if rejected else 0.0
         taste[item_id] = liked - disliked
     return taste
+
+
+def _combination_taste(
+    ctx: CurationContext, worn_days: list[DailySuggestion]
+) -> dict[Outfit, float]:
+    """Share of worn days each combination was worn."""
+    worn = Counter(ctx.combination(day.worn) for day in worn_days if day.worn)
+    return {outfit: count / len(worn_days) for outfit, count in worn.items()}
 
 
 def _weather_fit(items: Sequence[ClothingItem], outfit: Outfit, day: _DaySignals) -> float:
@@ -166,6 +176,7 @@ def _occasion_fit(items: Sequence[ClothingItem], outfit: Outfit, day: _DaySignal
 
 def _taste(items: Sequence[ClothingItem], outfit: Outfit, day: _DaySignals) -> float:
     affinity = sum(day.item_taste.get(item.id, 0.0) for item in items) / len(items)
+    affinity += day.combination_taste.get(outfit, 0.0)
     penalty = day.settings.rejected_outfit_penalty if outfit in day.rejected else 0.0
     return day.settings.taste_weight * affinity - penalty
 
