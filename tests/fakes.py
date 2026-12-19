@@ -5,12 +5,14 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 
 from outfit_planner.application.ports import (
     Image,
     ImageGenerationFailed,
+    PhotoUnavailable,
     RenderJob,
+    RenderState,
     SourceUnavailable,
 )
 from outfit_planner.domain.context import Appointment, CurationContext, DailyWeather
@@ -124,18 +126,18 @@ class FakeImageGenerator:
         return Image(ids.encode(), "image/png")
 
 
-class InMemoryRenderJobs:
+class InMemoryRenders:
     def __init__(self) -> None:
-        self.jobs: dict[OutfitKey, RenderJob] = {}
+        self.states: dict[OutfitKey, RenderState] = {}
 
-    def pending(self) -> dict[OutfitKey, RenderJob]:
-        return dict(self.jobs)
+    def all(self) -> dict[OutfitKey, RenderState]:
+        return dict(self.states)
 
-    def put(self, key: OutfitKey, job: RenderJob) -> None:
-        self.jobs[key] = job
+    def put(self, key: OutfitKey, state: RenderState) -> None:
+        self.states[key] = state
 
     def remove(self, key: OutfitKey) -> None:
-        self.jobs.pop(key, None)
+        self.states.pop(key, None)
 
 
 class InMemoryImageStore:
@@ -159,6 +161,8 @@ class InMemoryPhotoStore:
         return ref
 
     def get(self, ref: PhotoRef) -> Image:
+        if ref not in self.photos:
+            raise PhotoUnavailable(ref)
         return self.photos[ref]
 
 
@@ -179,7 +183,13 @@ class InMemoryUserPhoto:
 
 @dataclass
 class FixedClock:
+    """Stands still until a test moves `moment`."""
+
     day: date
+    moment: datetime = datetime(2026, 12, 17, 6, 30, tzinfo=UTC)
 
     def today(self) -> date:
         return self.day
+
+    def now(self) -> datetime:
+        return self.moment
