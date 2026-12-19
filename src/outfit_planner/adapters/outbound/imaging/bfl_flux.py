@@ -24,7 +24,12 @@ from dataclasses import dataclass, field
 from typing import IO, cast
 
 from outfit_planner.adapters.outbound.imaging.shrink import shrink
-from outfit_planner.application.ports import Image, ImageGenerationFailed, RenderJob
+from outfit_planner.application.ports import (
+    ApiKeyRefused,
+    Image,
+    ImageGenerationFailed,
+    RenderJob,
+)
 from outfit_planner.domain.errors import InvalidSettings
 from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode
 
@@ -233,6 +238,17 @@ class BflFluxImageGenerator:
             raise ImageGenerationFailed(f"BFL ended the task with {status}{_detail(answer)}")
         return None
 
+    def credits(self) -> float:
+        """The account's credit balance. Asking costs nothing, so it is how the key is checked:
+        raises `ApiKeyRefused` when BFL refuses the key and `ImageGenerationFailed` when BFL
+        cannot answer."""
+        request = urllib.request.Request(f"{self.base_url}/v1/credits", headers=self._headers())
+        answer = _object(_json(self._fetch(request, MAX_JSON_BYTES)), "the credits")
+        balance = answer.get("credits")
+        if not isinstance(balance, int | float) or isinstance(balance, bool):
+            raise ImageGenerationFailed("BFL sent no credit balance")
+        return float(balance)
+
     def payload(
         self,
         items: Sequence[tuple[ClothingItem, Image]],
@@ -321,6 +337,8 @@ class BflFluxImageGenerator:
             message = f"BFL answered {error.code}: {_reason(error)}"
             if error.code == 429 or error.code >= 500:
                 raise _Transient(message) from error
+            if error.code in (401, 403):
+                raise ApiKeyRefused(message) from error
             raise ImageGenerationFailed(message) from error
         except (OSError, http.client.HTTPException) as error:
             raise _Transient(f"BFL is unreachable: {error}") from error

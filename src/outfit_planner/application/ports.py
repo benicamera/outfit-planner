@@ -27,6 +27,10 @@ class ImageGenerationFailed(Exception):
     pass
 
 
+class ApiKeyRefused(ImageGenerationFailed):
+    """The image service refused the API key."""
+
+
 class WardrobeRepository(Protocol):
     def active_items(self) -> list[ClothingItem]: ...
 

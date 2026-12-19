@@ -4,7 +4,8 @@
 `POST /v1/<model>` checks the `x-key` header, records the JSON body and answers
 `{"id", "polling_url"}`. `GET /v1/get_result?id=...` walks through `statuses`, one per poll,
 and repeats the last; a `Ready` answer carries `result.sample`, a URL on this server that
-serves `image` without asking for a key, like BFL's signed delivery URLs.
+serves `image` without asking for a key, like BFL's signed delivery URLs. `GET /v1/credits`
+answers `{"credits": ...}` for the key and 403 for any other, as BFL does.
 """
 
 from __future__ import annotations
@@ -63,6 +64,10 @@ class FakeBfl:
     elsewhere_keys: list[str | None] = field(default_factory=list[str | None])
     """Keys sent to `/elsewhere/`, a path that stands in for a host that is not BFL's."""
     polls: int = 0
+    credits: float = 1234.5
+    credits_reply: Reply | None = None
+    """Replaces the answer to a credits request with the key, e.g. a 503."""
+    credit_requests: int = 0
 
     def ready_answer(self) -> dict[str, object]:
         return {
@@ -108,6 +113,11 @@ def running() -> Generator[FakeBfl]:
                     fake.ready_answer() if status == "Ready" else {"id": TASK_ID, "status": status}
                 )
                 return self._send(reply(200, answer | fake.poll_extra))
+            if path.path == "/v1/credits":
+                fake.credit_requests += 1
+                if self.headers.get("x-key") != API_KEY:
+                    return self._send(reply(403, {"detail": "Not authenticated"}))
+                return self._send(fake.credits_reply or reply(200, {"credits": fake.credits}))
             if path.path.startswith("/elsewhere/"):
                 fake.elsewhere_keys.append(self.headers.get("x-key"))
                 return self._send(reply(200, fake.ready_answer()))
