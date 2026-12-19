@@ -1,4 +1,4 @@
-"""The appointment source until a calendar adapter exists."""
+"""The appointment source when no calendar feed URL is set."""
 
 from __future__ import annotations
 

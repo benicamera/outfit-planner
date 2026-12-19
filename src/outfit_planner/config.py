@@ -9,7 +9,7 @@ keywords. The `location` section places the user for the weather and the date of
 section holds any of the fields of `BflSettings`, the image generator's endpoint, model,
 output size and format, prompt upsampling, timeouts and `scenes` (one scene per dress code,
 plus `none` for a day without appointments; a scene left out keeps its default). The BFL
-API key is a secret and never goes in this file.
+API key and the calendar feed URL are secrets and never go in this file.
 """
 
 from __future__ import annotations
