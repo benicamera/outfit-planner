@@ -17,7 +17,11 @@ from outfit_planner.adapters.inbound.cli.format import (
     format_weather,
 )
 from outfit_planner.adapters.inbound.cli.schedule import schedule_entries
-from outfit_planner.adapters.outbound.imaging.shrink import READABLE
+from outfit_planner.adapters.outbound.imaging.shrink import (
+    STORED_MAX_PIXELS,
+    UnusablePhoto,
+    shrink,
+)
 from outfit_planner.adapters.outbound.persistence.json_files import CorruptStore
 from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.ports import Image, SourceUnavailable, WardrobeRepository
@@ -220,16 +224,16 @@ def _text(value: str) -> str:
 
 
 def _photo(path: Path) -> Image:
+    """The photo in the file, decoded to prove it is one and shrunk to be stored."""
     media_type, _ = mimetypes.guess_type(path.name)
-    if media_type is None or not media_type.startswith("image/"):
-        raise CliError(f"{path} is not an image file")
-    if media_type not in READABLE:
-        supported = ", ".join(sorted(t.removeprefix("image/") for t in READABLE))
-        raise CliError(f"{path} is {media_type}, which cannot be used; supported: {supported}")
     try:
-        return Image(path.read_bytes(), media_type)
+        data = path.read_bytes()
     except OSError as error:
         raise CliError(f"cannot read {path}: {error.strerror}") from error
+    try:
+        return shrink(Image(data, media_type or "application/octet-stream"), STORED_MAX_PIXELS)
+    except UnusablePhoto as error:
+        raise CliError(f"{path} {error}") from None
 
 
 def _wash_cycle(wears: int | None, days: int | None) -> WashCycle | None:

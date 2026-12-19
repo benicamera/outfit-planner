@@ -9,13 +9,14 @@ import numpy as np
 import pytest
 
 from outfit_planner.adapters.inbound.cli.main import main
+from outfit_planner.adapters.outbound.imaging.shrink import STORED_MAX_PIXELS
 from tests.adapters.fake_bfl import API_KEY, FakeBfl, running
 from tests.adapters.fake_feed import FakeFeed, calendar
 from tests.adapters.fake_feed import running as serving_feed
+from tests.builders import oversized_png
 
 DAY = "2026-12-17"
 SHORT = 8
-PNG = b"\x89PNG\r\n\x1a\n"
 WARDROBE = [
     ("tee", "top", "1"),
     ("sweater", "top", "4"),
@@ -30,8 +31,12 @@ WARDROBE = [
 
 
 def _png(shade: int) -> bytes:
-    """A small real PNG, so that reference photos can be shrunk before they are sent."""
-    ok, data = cv2.imencode(".png", np.full((8, 8, 3), shade * 16, dtype=np.uint8))
+    """A small real PNG, since a photo is decoded when it is added."""
+    return _encoded(".png", np.full((8, 8, 3), shade * 16, dtype=np.uint8))
+
+
+def _encoded(kind: str, pixels: np.ndarray) -> bytes:
+    ok, data = cv2.imencode(kind, pixels)
     assert ok
     return data.tobytes()
 
@@ -128,7 +133,7 @@ def test_another_worn_outfit_is_shown_by_its_item_prefixes(
     cli: Cli, ids: dict[str, str], tmp_path: Path
 ) -> None:
     photo = tmp_path / "scarf.png"
-    photo.write_bytes(PNG + b"scarf")
+    photo.write_bytes(_png(9))
     scarf = cli(
         "add", "scarf", "--category", "accessory", "--warmth", "3", "--dress-code", "casual",
         "--photo", str(photo),
@@ -174,8 +179,8 @@ def test_a_retired_item_leaves_the_list(cli: Cli, ids: dict[str, str]) -> None:
 def test_only_an_item_with_a_wash_cycle_can_be_washed(
     cli: Cli, ids: dict[str, str], tmp_path: Path
 ) -> None:
-    photo = tmp_path / "shirt.jpg"
-    photo.write_bytes(b"\xff\xd8\xff")
+    photo = tmp_path / "shirt.png"
+    photo.write_bytes(_png(10))
     shirt = cli(
         "add", "shirt", "--category", "top", "--warmth", "2", "--dress-code", "business",
         "--photo", str(photo), "--wash-wears", "2", "--wash-days", "1",
@@ -271,7 +276,7 @@ def test_a_damaged_data_folder_is_an_error_not_a_crash(
     data.mkdir()
     damage(data)
     photo = tmp_path / "item.png"
-    photo.write_bytes(PNG)
+    photo.write_bytes(_png(1))
     argv = {
         "items": ["items"],
         "today": ["today", "--date", DAY],
@@ -289,7 +294,7 @@ def test_a_name_that_is_not_valid_text_is_refused_before_anything_is_stored(
     cli: Cli, tmp_path: Path
 ) -> None:
     photo = tmp_path / "item.png"
-    photo.write_bytes(PNG)
+    photo.write_bytes(_png(1))
     name = b"gr\xfcn".decode("utf-8", "surrogateescape")
 
     with pytest.raises(SystemExit) as exit_:
@@ -301,14 +306,15 @@ def test_a_name_that_is_not_valid_text_is_refused_before_anything_is_stored(
 
 
 def test_me_sets_the_photo_that_outfit_images_show(cli: Cli, tmp_path: Path) -> None:
+    me = _encoded(".jpg", np.full((64, 32, 3), 90, dtype=np.uint8))
     photo = tmp_path / "me.jpg"
-    photo.write_bytes(b"\xff\xd8\xffme")
+    photo.write_bytes(me)
 
     result = cli("me", str(photo))
 
     assert result.code == 0
     stored = list((tmp_path / "data" / "user").iterdir())
-    assert [path.read_bytes() for path in stored] == [b"\xff\xd8\xffme"]
+    assert [path.read_bytes() for path in stored] == [me]
 
 
 def test_me_refuses_a_file_that_is_not_an_image(cli: Cli, tmp_path: Path) -> None:
@@ -318,18 +324,48 @@ def test_me_refuses_a_file_that_is_not_an_image(cli: Cli, tmp_path: Path) -> Non
     result = cli("me", str(notes))
 
     assert result.code == 1
-    assert "not an image" in result.err
-
-
-def test_add_refuses_a_photo_format_the_renderer_cannot_read(cli: Cli, tmp_path: Path) -> None:
-    photo = tmp_path / "shirt.avif"
-    photo.write_bytes(b"avif")
-
-    result = cli("me", str(photo))
-
-    assert result.code == 1
-    assert "image/avif" in result.err
+    assert "me.txt is not a BMP, JPEG, PNG, TIFF or WEBP image" in result.err
     assert not (tmp_path / "data" / "user").exists()
+
+
+@pytest.mark.parametrize(
+    ("data", "refusal"),
+    [
+        (b"hi\n", "shirt.png is not a BMP, JPEG, PNG, TIFF or WEBP image"),
+        (b"", "shirt.png is not a BMP, JPEG, PNG, TIFF or WEBP image"),
+        (oversized_png(), "shirt.png has more than 64 megapixels; save a smaller copy"),
+    ],
+)
+def test_add_refuses_a_photo_it_cannot_decode(
+    cli: Cli, tmp_path: Path, data: bytes, refusal: str
+) -> None:
+    photo = tmp_path / "shirt.png"
+    photo.write_bytes(data)
+
+    result = cli("add", "shirt", "--category", "top", "--warmth", "2", "--dress-code", "casual",
+                 "--photo", str(photo))  # fmt: skip
+
+    assert (result.code, result.out) == (1, "")
+    assert refusal in result.err
+    assert cli("items").out == "no items\n"
+    assert not (tmp_path / "data" / "photos").exists()
+
+
+def test_add_stores_a_large_photo_shrunk(cli: Cli, tmp_path: Path) -> None:
+    photo = tmp_path / "coat.png"
+    photo.write_bytes(_encoded(".png", np.full((2000, 3000, 3), 90, dtype=np.uint8)))
+
+    result = cli("add", "coat", "--category", "outerwear", "--warmth", "4", "--dress-code",
+                 "casual", "--photo", str(photo))  # fmt: skip
+
+    assert result.code == 0
+    [stored] = (tmp_path / "data" / "photos").iterdir()
+    assert stored.suffix == ".jpg"
+    pixels = cv2.imread(str(stored))
+    assert pixels is not None
+    height, width = pixels.shape[:2]
+    assert height * width <= STORED_MAX_PIXELS
+    assert abs(width / height - 3 / 2) < 0.01
 
 
 @pytest.fixture

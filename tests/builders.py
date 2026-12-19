@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import struct
+import zlib
 from collections.abc import Iterable
 from datetime import date, datetime
 
@@ -88,4 +90,15 @@ def context(
         weather=weather,
         appointments=None if appointments is None else tuple(appointments),
         history=tuple(history),
+    )
+
+
+def oversized_png(width: int = 10_000, height: int = 10_000) -> bytes:
+    """A PNG whose header claims `width` x `height` pixels, as a decompression bomb's does. It
+    holds almost no pixels, so only a decoder that trusts the header allocates them all."""
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    chunks = [(b"IHDR", header), (b"IDAT", zlib.compress(bytes(width * 3 + 1))), (b"IEND", b"")]
+    return b"\x89PNG\r\n\x1a\n" + b"".join(
+        struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        for kind, data in chunks
     )
