@@ -1,7 +1,7 @@
 import json
 import re
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import cv2
@@ -11,6 +11,8 @@ import pytest
 from outfit_planner.adapters.inbound.cli.main import main
 from outfit_planner.adapters.outbound.storage import files
 from outfit_planner.adapters.outbound.storage.files import folder_lock
+from outfit_planner.bootstrap import build_app
+from outfit_planner.domain.wardrobe import ClothingItem, DressCode, ItemId, WashCycle
 from tests.adapters.fake_bfl import API_KEY, FakeBfl, running
 from tests.adapters.fake_feed import FakeFeed, calendar
 from tests.adapters.fake_feed import running as serving_feed
@@ -171,6 +173,147 @@ def test_a_retired_item_leaves_the_list(cli: Cli, ids: dict[str, str]) -> None:
     assert len(listed) == len(WARDROBE) - 1
     assert f"{ids['jeans'][:SHORT]}  bottom     jeans  warmth 3  casual" in listed
     assert not any(" tee " in line for line in listed)
+
+
+def _stored(tmp_path: Path, item_id: str) -> ClothingItem:
+    [item] = build_app(tmp_path / "data").wardrobe.get_many([ItemId(item_id)])
+    return item
+
+
+def test_edit_changes_only_what_its_options_name(
+    cli: Cli, ids: dict[str, str], tmp_path: Path
+) -> None:
+    before = _stored(tmp_path, ids["tee"])
+
+    result = cli(
+        "edit", "tee", "--name", "White tee", "--warmth", "2", "--dress-code", "smart_casual",
+        "--dress-code", "casual", "--color", "white", "--waterproof",
+    )  # fmt: skip
+
+    assert (result.code, result.out) == (0, "edited White tee\n")
+    after = _stored(tmp_path, ids["tee"])
+    assert after.photo == before.photo
+    assert after.details == replace(
+        before.details,
+        name="White tee",
+        warmth=2,
+        dress_codes=frozenset({DressCode.CASUAL, DressCode.SMART_CASUAL}),
+        colors=("white",),
+        waterproof=True,
+    )
+    assert f"{ids['tee'][:SHORT]}  top        White tee  warmth 2  casual, smart_casual" in (
+        cli("items").out.splitlines()
+    )
+
+
+def test_edit_with_nothing_to_change_leaves_the_item_as_it_was(
+    cli: Cli, ids: dict[str, str], tmp_path: Path
+) -> None:
+    before = _stored(tmp_path, ids["coat"])
+
+    result = cli("edit", "coat", "--waterproof", "--warmth", "4")
+
+    assert (result.code, result.out) == (0, "coat is unchanged\n")
+    assert _stored(tmp_path, ids["coat"]) == before
+
+
+def test_edit_clears_what_its_no_options_name(
+    cli: Cli, ids: dict[str, str], tmp_path: Path
+) -> None:
+    cli("edit", "boots", "--color", "brown", "--color", "black", "--description", "worn in")
+
+    result = cli("edit", "boots", "--no-colors", "--description", "", "--no-waterproof")
+
+    assert result.code == 0
+    details = _stored(tmp_path, ids["boots"]).details
+    assert (details.colors, details.description, details.waterproof) == ((), "", False)
+
+
+def test_edit_sets_changes_and_removes_the_wash_cycle(
+    cli: Cli, ids: dict[str, str], tmp_path: Path
+) -> None:
+    def wash() -> WashCycle | None:
+        return _stored(tmp_path, ids["sweater"]).details.wash
+
+    half = cli("edit", "sweater", "--wash-days", "2")
+    assert (half.code, wash()) == (1, None)
+    assert half.err == "error: --wash-wears and --wash-days go together\n"
+
+    cli("edit", "sweater", "--wash-wears", "3", "--wash-days", "1")
+    assert wash() == WashCycle(3, 1)
+    cli("edit", "sweater", "--wash-days", "2")
+    assert wash() == WashCycle(3, 2)
+    assert cli("edit", "sweater", "--no-wash", "--wash-wears", "2").code == 1
+    cli("edit", "sweater", "--no-wash")
+    assert wash() is None
+
+
+def test_edit_replaces_the_photo_after_the_same_checks_as_add(
+    cli: Cli, ids: dict[str, str], tmp_path: Path
+) -> None:
+    notes = tmp_path / "jeans.txt"
+    notes.write_text("jeans")
+    photo = tmp_path / "jeans-new.png"
+    photo.write_bytes(_png(15))
+    before = _stored(tmp_path, ids["jeans"])
+
+    refused = cli("edit", "jeans", "--photo", str(notes))
+    unchanged = _stored(tmp_path, ids["jeans"])
+    replaced = cli("edit", "jeans", "--photo", str(photo))
+
+    assert (refused.code, refused.out) == (1, "")
+    assert refused.err.startswith("error: ")
+    assert unchanged == before
+    assert (replaced.code, replaced.out) == (0, "edited jeans\n")
+    after = _stored(tmp_path, ids["jeans"])
+    assert after.photo != before.photo
+    assert after.details == before.details
+
+
+def test_edit_refuses_a_value_an_item_cannot_have(
+    cli: Cli, ids: dict[str, str], tmp_path: Path
+) -> None:
+    before = _stored(tmp_path, ids["tee"])
+
+    result = cli("edit", "tee", "--warmth", "9")
+
+    assert (result.code, result.err) == (1, "error: warmth must be 1 to 5, got 9\n")
+    assert _stored(tmp_path, ids["tee"]) == before
+
+
+def test_an_item_is_named_by_its_name_in_any_case(cli: Cli, ids: dict[str, str]) -> None:
+    cli("edit", "coat", "--name", "Rain Coat")
+
+    assert cli("retire", "rain coat").out == "retired Rain Coat\n"
+    assert not any("Rain Coat" in line for line in cli("items").out.splitlines())
+
+
+def test_a_name_that_several_items_share_is_an_error_that_lists_them(
+    cli: Cli, ids: dict[str, str]
+) -> None:
+    cli("edit", "sweater", "--name", "Tee")
+
+    result = cli("retire", "tee")
+
+    assert result.code == 1
+    assert result.err.startswith("error: 'tee' matches several items: ")
+    assert f"{ids['tee'][:SHORT]} tee" in result.err
+    assert f"{ids['sweater'][:SHORT]} Tee" in result.err
+    assert len(cli("items").out.splitlines()) == len(WARDROBE)
+
+
+def test_a_retired_item_is_listed_apart_and_can_be_restored(cli: Cli, ids: dict[str, str]) -> None:
+    cli("retire", "tee")
+
+    retired = cli("items", "--retired")
+    active = cli("unretire", "jeans")
+    restored = cli("unretire", "TEE")
+
+    assert retired.out == f"{ids['tee'][:SHORT]}  top        tee  warmth 1  casual\n"
+    assert (active.code, active.err) == (1, "error: no retired item matches 'jeans'\n")
+    assert (restored.code, restored.out) == (0, "restored tee\n")
+    assert cli("items", "--retired").out == "no retired items\n"
+    assert len(cli("items").out.splitlines()) == len(WARDROBE)
 
 
 def test_only_an_item_with_a_wash_cycle_can_be_washed(
