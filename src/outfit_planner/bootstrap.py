@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -58,6 +60,24 @@ API_KEY_VARIABLE = "BFL_API_KEY"
 API_KEY_FILE = "bfl_api_key"
 CALENDAR_URL_VARIABLE = "OUTFIT_PLANNER_CALENDAR_URL"
 CALENDAR_URL_FILE = "calendar_url"
+
+
+@dataclass(frozen=True)
+class Secret:
+    """Where a secret lives: an environment variable, which wins, or a file in the data folder."""
+
+    variable: str
+    filename: str
+
+
+BFL_API_KEY = Secret(API_KEY_VARIABLE, API_KEY_FILE)
+CALENDAR_URL = Secret(CALENDAR_URL_VARIABLE, CALENDAR_URL_FILE)
+
+
+class SecretState(Enum):
+    NOT_SET = "not set"
+    IN_FILE = "saved in the data folder"
+    IN_ENVIRONMENT = "set by the environment"
 
 
 @dataclass(frozen=True)
@@ -145,7 +165,7 @@ def build_app(data_dir: Path) -> App:
 
 
 def _image_generator(data_dir: Path, settings: Settings) -> OutfitImageGenerator:
-    key = _secret(data_dir, API_KEY_VARIABLE, API_KEY_FILE)
+    key = read_secret(data_dir, BFL_API_KEY)
     if not key:
         key_file = data_dir / API_KEY_FILE
         return NoImageGenerator(f"no BFL API key: set {API_KEY_VARIABLE} or write it to {key_file}")
@@ -154,20 +174,50 @@ def _image_generator(data_dir: Path, settings: Settings) -> OutfitImageGenerator
 
 def _calendar(data_dir: Path, location: Location | None) -> AppointmentSource:
     """The ICS feed in the user's time zone, or the machine's local time without a location."""
-    url = _secret(data_dir, CALENDAR_URL_VARIABLE, CALENDAR_URL_FILE)
+    url = read_secret(data_dir, CALENDAR_URL)
     if not url:
         return NoCalendar()
     return IcsCalendar(url, None if location is None else ZoneInfo(location.timezone))
 
 
-def _secret(data_dir: Path, variable: str, filename: str) -> str:
+def read_secret(data_dir: Path, secret: Secret) -> str:
     """A secret from the environment or, for scheduled runs that do not see the shell's
-    environment, from the file `filename` in the data folder. Empty when neither has it."""
-    value = os.environ.get(variable, "").strip()
-    path = data_dir / filename
+    environment, from its file in the data folder. Empty when neither has it."""
+    value = os.environ.get(secret.variable, "").strip()
+    path = data_dir / secret.filename
     if not value and path.is_file():
         try:
             value = path.read_text(encoding="utf-8").strip()
         except (OSError, UnicodeDecodeError) as error:
             raise InvalidSettings(f"cannot read {path}: {error}") from error
     return value
+
+
+def secret_state(data_dir: Path, secret: Secret) -> SecretState:
+    """Where the secret comes from, without reading it out."""
+    if os.environ.get(secret.variable, "").strip():
+        return SecretState.IN_ENVIRONMENT
+    return SecretState.IN_FILE if read_secret(data_dir, secret) else SecretState.NOT_SET
+
+
+def store_secret(data_dir: Path, secret: Secret, value: str | None) -> None:
+    """Saves the secret to its file, readable by the user only, or removes the file for None.
+    The file is written whole under a temporary name, so a crash never leaves half of it."""
+    path = data_dir / secret.filename
+    if value is None:
+        path.unlink(missing_ok=True)
+        return
+    data_dir.mkdir(parents=True, exist_ok=True)
+    descriptor, name = tempfile.mkstemp(dir=data_dir, prefix=f".{secret.filename}.")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(value.strip() + "\n")
+        Path(name).replace(path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+
+
+def check_calendar_url(url: str) -> None:
+    """Raises `InvalidSettings`, without naming the URL, when the feed would not start."""
+    IcsCalendar(url, None)
