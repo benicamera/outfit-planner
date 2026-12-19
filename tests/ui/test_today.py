@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 
@@ -69,19 +71,82 @@ def test_a_phone_shows_the_outfits_side_by_side_as_full_screens(site: str, phone
         expect(section.get_by_role("button", name="Wear this")).to_be_visible()
 
 
-def test_swiping_moves_only_what_changes_between_outfits(site: str, phone: Page) -> None:
+@contextmanager
+def finger_down(page: Page, start: float, end: float) -> Generator[None]:
+    """Drags a finger across the picture from x `start` to x `end` and holds it there until
+    the block ends, so the outfits are caught halfway through the swipe."""
+    cdp = page.context.new_cdp_session(page)
+    y = PHONE["height"] * 0.35
+
+    def send(kind: str, x: float | None = None) -> None:
+        points = [] if x is None else [{"x": x, "y": y}]
+        message = {"type": kind, "touchPoints": points}
+        cdp.send("Input.dispatchTouchEvent", message)  # pyright: ignore[reportUnknownMemberType]
+
+    send("touchStart", start)
+    for step in range(1, 11):
+        send("touchMove", start + (end - start) * step / 10)
+    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    try:
+        yield
+    finally:
+        send("touchEnd")
+
+
+FIXED_PARTS = {
+    "date": ".short-date",
+    "weather": ".overlay-row p:not(.short-date)",
+    "wardrobe": ".overlay-row a",
+    "new outfits": "button.side-action",
+    "wore other": "a.side-action",
+    "progress bar": ".progress",
+    "wear this": ".wear",
+}
+"""What looks the same for every outfit, so a swipe must leave it where it is."""
+
+
+def fixed_boxes(page: Page) -> dict[str, list[dict[str, float]]]:
+    """Where each fixed part is on the screen: one box each, if exactly one copy shows."""
+    return page.evaluate(
+        """parts => Object.fromEntries(Object.entries(parts).map(([name, selector]) => [
+            name,
+            [...document.querySelectorAll(selector)]
+                .filter(e => e.checkVisibility({ visibilityProperty: true }))
+                .map(e => e.getBoundingClientRect())
+                .filter(r => r.right > 0 && r.left < innerWidth)
+                .filter(r => r.bottom > 0 && r.top < innerHeight)
+                .map(r => ({ x: r.x, y: r.y, width: r.width, height: r.height })),
+        ]))""",
+        FIXED_PARTS,
+    )
+
+
+def test_swiping_moves_only_the_picture_the_items_and_the_marked_bar(
+    site: str, phone: Page
+) -> None:
     phone.goto(site)
-    stay = [
-        phone.get_by_role("link", name="Wardrobe"),
-        phone.get_by_role("link", name="Wore other"),
-    ]
-    before = [box.bounding_box() for box in stay]
+    first = phone.locator("#outfit-1")
+    resting = fixed_boxes(phone)
+    assert all(len(found) == 1 for found in resting.values()), resting
+    picture = (first.locator(".art").bounding_box() or {})["x"]
+    items = (first.locator(".items").bounding_box() or {})["x"]
 
-    phone.locator("#outfit-2").scroll_into_view_if_needed()
+    with finger_down(phone, start=260, end=140):
+        assert (first.locator(".art").bounding_box() or {})["x"] < picture - 50
+        assert (first.locator(".items").bounding_box() or {})["x"] < items - 50
+        assert fixed_boxes(phone) == resting
 
-    assert [box.bounding_box() for box in stay] == before
-    for box in stay:
-        expect(box).to_be_in_viewport()
+    phone.goto(site)
+    with finger_down(phone, start=360, end=40):
+        pass
+
+    second = phone.locator("#outfit-2")
+    expect(second.locator(".items")).to_be_in_viewport(ratio=1)
+    expect(second.get_by_role("button", name="Wear this")).to_be_visible()
+    assert fixed_boxes(phone) == resting
+    marked = second.locator(".progress span")
+    expect(marked.nth(1)).to_have_class("on")
+    expect(second.locator(".progress")).to_be_visible()
 
 
 def test_wearing_an_outfit_marks_it_and_ends_new_outfits(site: str, desktop: Page) -> None:

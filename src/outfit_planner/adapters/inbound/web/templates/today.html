@@ -41,9 +41,11 @@
 <div class="info">
 <h2 id="outfit-{{ outfit.number }}-title">Outfit {{ outfit.number }} of {{ view.outfits|length }}</h2>
 <ul class="items{% if outfit.worn %} worn{% endif %}">{% for item in outfit.items %}<li>{{ item.details.name }}</li>{% endfor %}</ul>
+<div class="act">
 {% if view.worn_elsewhere %}<p class="elsewhere">You wore something else today: {{ view.worn_elsewhere|names }}.</p>{% endif %}
 {% if outfit.worn %}<p class="marker"><span class="dot" aria-hidden="true"></span>Worn today</p>
 {% else %}<form method="post" action="{{ url_for('wear', number=outfit.number) }}"><button class="wear">Wear this</button></form>{% endif %}
+</div>
 </div>
 </section>
 {% endfor %}

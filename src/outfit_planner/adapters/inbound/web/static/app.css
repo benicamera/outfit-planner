@@ -149,6 +149,7 @@ main { max-width: 1184px; margin: 0 auto; padding: 28px 48px 48px; }
 
 .info { grid-area: info; display: flex; flex-direction: column; gap: 14px; }
 .info h2 { font-size: 17px; font-weight: 700; }
+.act { display: contents; }
 .items {
   list-style: none;
   padding: 0 0 14px;
@@ -530,4 +531,29 @@ textarea { min-height: 88px; resize: vertical; }
   .items li { display: inline; }
   .items li:not(:last-child)::after { content: ", "; }
   .marker { min-height: 48px; font-size: 17px; }
+  .act { display: flex; flex-direction: column; gap: 12px; }
+
+  /* A swipe moves only the picture, the items and the marked segment of the progress bar.
+     Each outfit's progress bar and action are shifted back by as far as the outfit has
+     moved, so they hold still, and only the copy of the outfit most on screen shows. */
+  @supports (view-timeline: --outfit x) {
+    .feed { container-type: inline-size; }
+    .outfit, .outfit[data-shown] { overflow: visible; view-timeline: --outfit x; }
+    .overlay, .act {
+      animation: hold linear both, current step-end both;
+      animation-timeline: --outfit, --outfit;
+      animation-range: cover, cover;
+    }
+  }
+}
+
+@keyframes hold {
+  from { transform: translateX(-100cqw); }
+  to { transform: translateX(100cqw); }
+}
+
+@keyframes current {
+  0% { visibility: hidden; }
+  25% { visibility: visible; }
+  75%, 100% { visibility: hidden; }
 }
