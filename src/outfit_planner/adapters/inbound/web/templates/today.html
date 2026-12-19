@@ -36,19 +36,8 @@
 <section class="outfit" id="outfit-{{ outfit.number }}" aria-labelledby="outfit-{{ outfit.number }}-title"{% if outfit.number == shown %} data-shown{% endif %}>
 <div class="overlay">
 <div class="progress" aria-hidden="true">{% for each in view.outfits %}<span{% if each.number == outfit.number %} class="on"{% endif %}></span>{% endfor %}</div>
-<div class="overlay-row">
-<div>
-<p class="short-date">{{ view.day|short_date }}</p>
-<p>{{ view.weather|weather_short }}</p>
-</div>
-<a href="{{ url_for('wardrobe') }}">Wardrobe</a>
-</div>
 </div>
 {{ art(outfit) }}
-<div class="side">
-<form method="post" action="{{ url_for('reroll') }}"><button class="side-action"{% if not view.can_reroll %} disabled{% endif %}><span class="round">{{ icon("M20 11a8 8 0 0 0-14.5-4M4 4v4h4M4 13a8 8 0 0 0 14.5 4M20 20v-4h-4") }}</span>New outfits</button></form>
-<a class="side-action" href="{{ url_for('wore') }}"><span class="round">{{ icon("M12 5v14M5 12h14") }}</span>Wore other</a>
-</div>
 <div class="info">
 <h2 id="outfit-{{ outfit.number }}-title">Outfit {{ outfit.number }} of {{ view.outfits|length }}</h2>
 <ul class="items{% if outfit.worn %} worn{% endif %}">{% for item in outfit.items %}<li>{{ item.details.name }}</li>{% endfor %}</ul>
@@ -58,6 +47,20 @@
 </div>
 </section>
 {% endfor %}
+</div>
+
+<div class="stay">
+<div class="overlay-row">
+<div>
+<p class="short-date">{{ view.day|short_date }}</p>
+<p>{{ view.weather|weather_short }}</p>
+</div>
+<a href="{{ url_for('wardrobe') }}">Wardrobe</a>
+</div>
+<div class="side">
+<form method="post" action="{{ url_for('reroll') }}"><button class="side-action"{% if not view.can_reroll %} disabled{% endif %}><span class="round">{{ icon("M20 11a8 8 0 0 0-14.5-4M4 4v4h4M4 13a8 8 0 0 0 14.5 4M20 20v-4h-4") }}</span>New outfits</button></form>
+<a class="side-action" href="{{ url_for('wore') }}"><span class="round">{{ icon("M12 5v14M5 12h14") }}</span>Wore other</a>
+</div>
 </div>
 
 <div class="more">

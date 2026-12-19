@@ -69,6 +69,21 @@ def test_a_phone_shows_the_outfits_side_by_side_as_full_screens(site: str, phone
         expect(section.get_by_role("button", name="Wear this")).to_be_visible()
 
 
+def test_swiping_moves_only_what_changes_between_outfits(site: str, phone: Page) -> None:
+    phone.goto(site)
+    stay = [
+        phone.get_by_role("link", name="Wardrobe"),
+        phone.get_by_role("link", name="Wore other"),
+    ]
+    before = [box.bounding_box() for box in stay]
+
+    phone.locator("#outfit-2").scroll_into_view_if_needed()
+
+    assert [box.bounding_box() for box in stay] == before
+    for box in stay:
+        expect(box).to_be_in_viewport()
+
+
 def test_wearing_an_outfit_marks_it_and_ends_new_outfits(site: str, desktop: Page) -> None:
     desktop.goto(site)
     desktop.get_by_role("link", name="Show outfit 2").click()
@@ -91,7 +106,7 @@ def test_wearing_an_outfit_on_a_phone_keeps_it_on_screen(site: str, phone: Page)
     second.get_by_role("button", name="Wear this").click()
 
     expect(second.get_by_text("Worn today")).to_be_in_viewport()
-    expect(second.get_by_role("button", name="New outfits")).to_be_disabled()
+    expect(phone.locator(".stay").get_by_role("button", name="New outfits")).to_be_disabled()
 
 
 def test_three_new_outfits_replace_the_ones_shown(site: str, desktop: Page) -> None:
