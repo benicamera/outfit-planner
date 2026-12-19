@@ -112,7 +112,7 @@ main { max-width: 1184px; margin: 0 auto; padding: 28px 48px 48px; }
 .feed { display: contents; }
 .outfit { display: none; }
 .outfit[data-shown] { display: contents; }
-.overlay, .side { display: none; }
+.overlay, .stay { display: none; }
 
 .art {
   grid-area: art;
@@ -439,6 +439,9 @@ textarea { min-height: 88px; resize: vertical; }
     right: 16px;
     z-index: 1;
   }
+  .stay { display: block; position: fixed; inset: 0; z-index: 1; pointer-events: none; }
+  .stay a, .stay button, .stay form { pointer-events: auto; }
+  .stay .overlay-row { position: absolute; top: 25px; left: 16px; right: 16px; }
   .progress { display: flex; gap: 6px; }
   .progress span { flex: 1; height: 3px; border-radius: 2px; background: #00000033; }
   .progress .on { background: #000000; }
