@@ -63,37 +63,6 @@ def test_start_fails_without_three_outfits() -> None:
         DailySuggestion.start(context(), [A, B, A])
 
 
-def worn_before(days_ago: int, worn: tuple[ItemId, ...]) -> DailySuggestion:
-    round_ = (Outfit(E), Outfit(F), Outfit(D))
-    return DailySuggestion(DAY - timedelta(days=days_ago), (round_,), None, None, Outfit(worn))
-
-
-def test_a_round_holds_at_least_one_combination_never_worn() -> None:
-    ctx = context(history=[worn_before(10, A), worn_before(11, B), worn_before(12, C)])
-
-    day = DailySuggestion.start(ctx, [A, B, C, D])
-
-    assert list(day.current_round) == outfits(A, B, D)
-
-
-def test_an_outfit_worn_with_an_accessory_is_not_new_without_it() -> None:
-    items = [*wardrobe(), item("scarf", Category.ACCESSORY)]
-    with_scarf = ids("tee", "jeans", "sneakers", "scarf")
-    ctx = context(items, history=[worn_before(10, with_scarf), worn_before(11, B)])
-
-    day = DailySuggestion.start(ctx, [A, B, C, D])
-
-    assert list(day.current_round) == outfits(A, B, C)
-
-
-def test_a_round_repeats_worn_combinations_when_no_new_one_is_left() -> None:
-    ctx = context(history=[worn_before(10, A), worn_before(11, B), worn_before(12, C)])
-
-    day = DailySuggestion.start(ctx, [A, B, C])
-
-    assert list(day.current_round) == outfits(A, B, C)
-
-
 def test_reroll_adds_a_round_of_outfits_not_offered_that_day() -> None:
     day = DailySuggestion.start(context(), [A, B, C])
 

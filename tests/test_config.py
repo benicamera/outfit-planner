@@ -15,8 +15,8 @@ BERLIN = Location(52.52, 13.41, "Europe/Berlin")
 def test_saved_settings_load_back_equal(tmp_path: Path) -> None:
     settings = Settings(
         CurationSettings(
-            taste_weight=4.0,
-            variety_days=5,
+            most_chosen_factor=2.0,
+            least_chosen_factor=0.5,
             dress_code_keywords={DressCode.BUSINESS: ("kundentermin", "messe")},
         ),
         BERLIN,
@@ -40,8 +40,8 @@ def test_saving_twice_overwrites(tmp_path: Path) -> None:
 
 def test_missing_sections_and_fields_keep_their_defaults() -> None:
     assert parse_settings({}) == Settings()
-    assert parse_settings({"curation": {"taste_days": 14}}) == Settings(
-        CurationSettings(taste_days=14)
+    assert parse_settings({"curation": {"fit_tolerance": 2.5}}) == Settings(
+        CurationSettings(fit_tolerance=2.5)
     )
 
 
@@ -64,7 +64,7 @@ def test_keywords_in_the_file_replace_the_whole_default_table() -> None:
 
 
 def test_whole_numbers_are_accepted_for_weights() -> None:
-    assert parse_settings({"curation": {"taste_weight": 3}}).curation.taste_weight == 3.0
+    assert parse_settings({"curation": {"fit_tolerance": 3}}).curation.fit_tolerance == 3.0
 
 
 @pytest.mark.parametrize(
@@ -72,10 +72,12 @@ def test_whole_numbers_are_accepted_for_weights() -> None:
     [
         [],
         {"curation": []},
-        {"curation": {"taste_wieght": 3.0}},
-        {"curation": {"taste_weight": "high"}},
-        {"curation": {"taste_weight": True}},
-        {"curation": {"variety_days": 2.5}},
+        {"curation": {"fit_tolerence": 3.0}},
+        {"curation": {"taste_weight": 2.0}},
+        {"curation": {"fit_tolerance": "high"}},
+        {"curation": {"fit_tolerance": True}},
+        {"curation": {"rain_probability": 50.5}},
+        {"curation": {"least_chosen_factor": 2.0}},
         {"curation": {"rain_probability": 120}},
         {"curation": {"dress_code_keywords": {"black_tie": ["gala"]}}},
         {"curation": {"dress_code_keywords": {"formal": "gala"}}},
@@ -132,7 +134,7 @@ def test_the_file_is_readable_json(tmp_path: Path) -> None:
     save_settings(path, Settings(location=BERLIN))
 
     saved = json.loads(path.read_text(encoding="utf-8"))
-    assert saved["curation"]["taste_days"] == 28
+    assert saved["curation"]["most_chosen_factor"] == 1.3
     assert saved["curation"]["dress_code_keywords"]["smart_casual"][0] == "dinner"
     assert saved["location"] == {
         "latitude": 52.52,

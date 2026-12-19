@@ -85,6 +85,7 @@ def test_reroll_keeps_the_days_context_and_saves_a_new_round() -> None:
     rerolled_in = world.curator.seen[-1]
     assert rerolled_in.weather == day.weather == weather(2, 8, rain=70)
     assert rerolled_in.appointments == (appointment("Board meeting"),)
+    assert rerolled_in.offered == {Outfit(A), Outfit(B), Outfit(C)}
     assert world.suggestions.get(DAY) == day
 
 

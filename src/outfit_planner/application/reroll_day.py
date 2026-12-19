@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 from datetime import date
 
@@ -25,8 +26,11 @@ class RerollDay:
         suggestion = self.suggestions.get(day)
         if suggestion is None:
             raise DayNotFound(str(day))
-        ctx = load_context(
-            self.wardrobe, self.suggestions, day, suggestion.weather, suggestion.appointments
+        ctx = dataclasses.replace(
+            load_context(
+                self.wardrobe, self.suggestions, day, suggestion.weather, suggestion.appointments
+            ),
+            offered=suggestion.offered,
         )
         rerolled = suggestion.reroll(ctx, self.curator.candidates(ctx))
         self.suggestions.save(rerolled)
