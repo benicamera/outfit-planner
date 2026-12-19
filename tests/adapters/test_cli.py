@@ -221,7 +221,7 @@ def _settings_a_folder(data: Path) -> None:
 
 
 def _settings_huge_number(data: Path) -> None:
-    (data / "settings.json").write_text('{"curation": {"taste_weight": 1' + "0" * 400 + "}}")
+    (data / "settings.json").write_text('{"curation": {"fit_tolerance": 1' + "0" * 400 + "}}")
 
 
 def _settings_deeply_nested(data: Path) -> None:

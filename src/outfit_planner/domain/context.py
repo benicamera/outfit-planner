@@ -7,6 +7,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING
 
 from outfit_planner.domain.errors import InvalidWeather
+from outfit_planner.domain.outfit import Outfit
 from outfit_planner.domain.wardrobe import ClothingItem, DressCode, ItemId
 
 if TYPE_CHECKING:
@@ -47,6 +48,7 @@ class CurationContext:
 
     `None` weather or appointments means the source was unavailable. `history` holds every
     saved day before `day`, because the wash cycles count wears from the first one.
+    `offered` holds the outfits already offered on `day`, which a re-roll cannot offer again.
     """
 
     day: date
@@ -54,6 +56,7 @@ class CurationContext:
     weather: DailyWeather | None
     appointments: tuple[Appointment, ...] | None
     history: tuple[DailySuggestion, ...]
+    offered: frozenset[Outfit] = frozenset()
 
     @cached_property
     def available(self) -> tuple[ClothingItem, ...]:
