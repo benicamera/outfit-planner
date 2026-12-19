@@ -20,11 +20,13 @@ from werkzeug.test import TestResponse
 
 from outfit_planner.adapters.inbound.web.app import create_app
 from outfit_planner.adapters.inbound.web.format import long_date, short_date
+from outfit_planner.adapters.outbound.imaging.shrink import STORED_MAX_PIXELS
 from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.ports import Image
 from outfit_planner.bootstrap import build_app
 from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode, ItemDetails
 from tests.adapters.fake_bfl import API_KEY, FakeBfl, running
+from tests.builders import oversized_png
 
 WARDROBE = [
     ("tee", Category.TOP, 1, False),
@@ -535,13 +537,32 @@ def test_an_item_is_added_with_its_photo(client: FlaskClient, data: Path) -> Non
     assert client.get(f"/photos/{shirt.photo}").data == _png(12)
 
 
+def test_a_large_photo_is_stored_shrunk(client: FlaskClient, data: Path) -> None:
+    ok, large = cv2.imencode(".png", np.full((3000, 2000, 3), 90, dtype=np.uint8))
+    assert ok
+    photo = (io.BytesIO(large.tobytes()), "shirt.png", "image/png")
+
+    client.post("/wardrobe/add", data=_add_form(photo=photo), headers=SAME_SITE)
+
+    [shirt] = build_app(data).wardrobe.active_items()
+    served = client.get(f"/photos/{shirt.photo}")
+    pixels = cv2.imdecode(np.frombuffer(served.data, np.uint8), cv2.IMREAD_COLOR)
+    assert served.mimetype == "image/jpeg"
+    assert pixels is not None
+    assert pixels.shape[0] * pixels.shape[1] <= STORED_MAX_PIXELS
+
+
 @pytest.mark.parametrize(
     ("fields", "refusal"),
     [
         ({"photo": None}, "Choose a photo of the item."),
         (
-            {"photo": (io.BytesIO(b"avif"), "shirt.avif", "image/avif")},
-            "The photo must be a BMP, JPEG, PNG, TIFF or WEBP image.",
+            {"photo": (io.BytesIO(b"hi\n"), "shirt.png", "image/png")},
+            "The photo is not a BMP, JPEG, PNG, TIFF or WEBP image.",
+        ),
+        (
+            {"photo": (io.BytesIO(oversized_png()), "shirt.png", "image/png")},
+            "The photo has more than 64 megapixels; save a smaller copy.",
         ),
         ({"dress_code": None}, "An item must suit at least one dress code."),
         ({"category": "hat"}, "Choose the kind of item."),
