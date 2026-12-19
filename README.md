@@ -59,7 +59,7 @@ To use the app in a browser, start the web UI and open http://127.0.0.1:8000:
 uv run outfit-planner serve
 ```
 
-It runs until you stop it (Ctrl+C) and answers only on this machine. `--host` and `--port` change that; the app has no login, so bind it to another address only on a network you trust.
+It runs until you stop it (Ctrl+C) and answers only on this machine, without a password. `--host` and `--port` change that. An address that other devices can reach, such as `--host 0.0.0.0`, needs a password: set `OUTFIT_PLANNER_PASSWORD` or write it to the file `password` in the data folder, and each browser then signs in with it. The app answers requests that name this machine by an IP address or `localhost`; to open it by a host name such as `pi.local`, add `--allow-host pi.local`. The password crosses the network unencrypted, so open the app to other devices only on a network you trust.
 
 To get the weather, put your location in `settings.json` in the data folder:
 

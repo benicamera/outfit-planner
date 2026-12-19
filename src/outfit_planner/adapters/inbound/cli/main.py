@@ -164,7 +164,7 @@ def _serve(args: argparse.Namespace) -> None:
     lifetime, and Flask is imported only here, so the scheduled commands start quickly."""
     from outfit_planner.adapters.inbound.web.app import serve
 
-    serve(args.data_dir, args.host, args.port)
+    serve(args.data_dir, args.host, args.port, args.allow_host)
 
 
 def _me(app: App, args: argparse.Namespace) -> str:
@@ -325,7 +325,16 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--host",
         default="127.0.0.1",
-        help="the address to listen on (default: 127.0.0.1, this machine only)",
+        help="the address to listen on (default: 127.0.0.1, this machine only); "
+        "any other needs a password in $OUTFIT_PLANNER_PASSWORD or the file `password`",
     )
     serve.add_argument("--port", type=int, default=8000, help="the port (default: 8000)")
+    serve.add_argument(
+        "--allow-host",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="also answer requests for this host name, such as pi.local; repeat for each "
+        "(IP addresses and localhost are always answered)",
+    )
     return parser
