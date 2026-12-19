@@ -8,7 +8,10 @@ keywords. The `location` section places the user for the weather and the date of
 `{"latitude": 52.52, "longitude": 13.41, "timezone": "Europe/Berlin"}`. The `imaging`
 section holds any of the fields of `BflSettings`, the image generator's endpoint, model,
 output size and format, prompt upsampling, timeouts and `scenes` (one scene per dress code,
-plus `none` for a day without appointments; a scene left out keeps its default). The BFL
+plus `none` for a day without appointments; a scene left out keeps its default) and
+`prompt_template`, the prompt sent to the model with the placeholders `{wearer}`, `{scene}`,
+`{items}` (required) and `{keep_person}`. The template may be one text or, easier to edit, a
+list of lines, which are joined with line breaks; it is saved as a list of lines. The BFL
 API key is a secret and never goes in this file.
 """
 
@@ -30,6 +33,7 @@ CURATION = "curation"
 LOCATION = "location"
 IMAGING = "imaging"
 SCENES = "scenes"
+PROMPT_TEMPLATE = "prompt_template"
 KEYWORDS = "dress_code_keywords"
 
 
@@ -102,6 +106,7 @@ def dump_settings(settings: Settings) -> dict[str, object]:
     }
     imaging = {each.name: getattr(settings.imaging, each.name) for each in fields(BflSettings)}
     imaging[SCENES] = dict(settings.imaging.scenes)
+    imaging[PROMPT_TEMPLATE] = settings.imaging.prompt_template.split("\n")
     dumped: dict[str, object] = {CURATION: section, IMAGING: imaging}
     if settings.location is not None:
         dumped[LOCATION] = asdict(settings.location)
@@ -132,6 +137,8 @@ def _imaging(value: object) -> BflSettings:
         default = getattr(defaults, name)
         if name == SCENES:
             values[name] = _scenes(value)
+        elif name == PROMPT_TEMPLATE:
+            values[name] = _prompt_template(value)
         elif isinstance(default, bool):
             if not isinstance(value, bool):
                 raise InvalidSettings(f"{IMAGING}.{name} must be true or false")
@@ -155,6 +162,17 @@ def _scenes(value: object) -> dict[str, str]:
     if not all(isinstance(text, str) for text in scenes.values()):
         raise InvalidSettings(f"{IMAGING}.{SCENES} must map each name to a text")
     return cast(dict[str, str], scenes)
+
+
+def _prompt_template(value: object) -> str:
+    """One text, or a list of lines joined with line breaks."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        lines = cast(list[object], value)
+        if all(isinstance(line, str) for line in lines):
+            return "\n".join(cast(list[str], lines))
+    raise InvalidSettings(f"{IMAGING}.{PROMPT_TEMPLATE} must be a text or a list of lines")
 
 
 def _location(value: object) -> Location:

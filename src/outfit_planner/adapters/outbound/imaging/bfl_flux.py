@@ -15,6 +15,7 @@ import hashlib
 import http.client
 import json
 import logging
+import string
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -84,6 +85,26 @@ DEFAULT_SCENES: Mapping[str, str] = {
 }
 """Where the image is set: one scene per dress code the day's appointments ask for."""
 
+DEFAULT_PROMPT_TEMPLATE = (
+    "A full-body fashion photo. {wearer} stands {scene}, facing the camera, head to toe in "
+    "frame, wearing exactly these clothes and nothing else that is visible:\n"
+    "{items}\n"
+    "{keep_person}Reproduce each referenced garment faithfully: same colour, pattern, cut, "
+    "material and details as in its image. Show no other garments, no logos or text, and no "
+    "mannequin or hanger."
+)
+"""The prompt sent to the model. `BflSettings.prompt_template` may replace it."""
+
+PROMPT_FIELDS: Mapping[str, str] = {
+    "wearer": 'who wears the outfit: "The person from image 1" or "One adult"',
+    "scene": "where the image is set, from `scenes`",
+    "items": 'one line per item, "- <category>: <name>, exactly as shown in image <n>"',
+    "keep_person": "with a photo of the user, an instruction to keep their looks; else empty",
+}
+"""The placeholders a prompt template may use, in braces; `{items}` is required, since it
+ties each item to its reference image. A literal brace is written twice: `{{` or `}}`."""
+REQUIRED_PROMPT_FIELDS = frozenset({"items"})
+
 
 @dataclass(frozen=True)
 class BflSettings:
@@ -105,6 +126,8 @@ class BflSettings:
     """Opt-in: set each image in a scene for the dress code the day's appointments ask for.
     Off, every image is set in the scene for a day without appointments."""
     scenes: Mapping[str, str] = field(default_factory=lambda: dict(DEFAULT_SCENES))
+    prompt_template: str = DEFAULT_PROMPT_TEMPLATE
+    """The prompt, with the placeholders of `PROMPT_FIELDS` in braces."""
 
     def __post_init__(self) -> None:
         endpoint = urllib.parse.urlsplit(self.endpoint)
@@ -132,6 +155,7 @@ class BflSettings:
         unknown = sorted(self.scenes.keys() - DEFAULT_SCENES.keys())
         if unknown:
             raise InvalidSettings(f"unknown scenes: {', '.join(unknown)}")
+        check_prompt_template(self.prompt_template)
 
     def scene(self, occasion: DressCode | None) -> str:
         """The scene for the day's dress code; a scene the settings leave out keeps its default."""
@@ -225,7 +249,9 @@ class BflFluxImageGenerator:
             [item for item, _ in items], first_item, settings.max_references
         )
         body: dict[str, object] = {
-            "prompt": build_prompt(references, settings.scene(occasion), person is not None),
+            "prompt": build_prompt(
+                references, settings.scene(occasion), person is not None, settings.prompt_template
+            ),
             "width": settings.width,
             "height": settings.height,
             "output_format": settings.output_format,
@@ -355,21 +381,48 @@ def assign_references(
     ]
 
 
-def build_prompt(references: Sequence[Reference], scene: str, with_person: bool = False) -> str:
-    wearer = "The person from image 1" if with_person else "One adult"
-    lines = [
-        f"A full-body fashion photo. {wearer} stands {scene}, facing the camera, head to toe "
-        "in frame, wearing exactly these clothes and nothing else that is visible:",
-    ]
-    for reference in references:
-        lines.append(f"- {_describe(reference)}")
-    keep = "Keep the face, hair and body of the person from image 1. " if with_person else ""
-    lines.append(
-        f"{keep}Reproduce each referenced garment faithfully: same colour, pattern, cut, "
-        "material and details as in its image. Show no other garments, no logos or text, and "
-        "no mannequin or hanger."
+def check_prompt_template(template: str) -> None:
+    """Refuses a template that `build_prompt` could not fill: unbalanced braces, a placeholder
+    not in `PROMPT_FIELDS` (or with a conversion, format spec, index or attribute), or one
+    that leaves out a required placeholder."""
+    try:
+        parsed = list(string.Formatter().parse(template))
+    except ValueError as error:
+        raise InvalidSettings(
+            f"prompt_template is not a valid template ({error}); write a literal brace twice"
+        ) from None
+    used: set[str] = set()
+    for _, name, spec, conversion in parsed:
+        if name is None:
+            continue
+        if name not in PROMPT_FIELDS or spec or conversion:
+            raise InvalidSettings(
+                f"prompt_template has an unknown placeholder {{{name}}}; it may use "
+                + ", ".join(f"{{{known}}}" for known in PROMPT_FIELDS)
+            )
+        used.add(name)
+    missing = sorted(REQUIRED_PROMPT_FIELDS - used)
+    if missing:
+        raise InvalidSettings(
+            "prompt_template must contain " + ", ".join(f"{{{name}}}" for name in missing)
+        )
+
+
+def build_prompt(
+    references: Sequence[Reference],
+    scene: str,
+    with_person: bool = False,
+    template: str = DEFAULT_PROMPT_TEMPLATE,
+) -> str:
+    """Fills the template, which `check_prompt_template` has accepted."""
+    return template.format(
+        wearer="The person from image 1" if with_person else "One adult",
+        scene=scene,
+        items="\n".join(f"- {_describe(reference)}" for reference in references),
+        keep_person=(
+            "Keep the face, hair and body of the person from image 1. " if with_person else ""
+        ),
     )
-    return "\n".join(lines)
 
 
 def _describe(reference: Reference) -> str:
