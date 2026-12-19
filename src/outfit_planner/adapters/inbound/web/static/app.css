@@ -261,6 +261,7 @@ a.round:hover, button.round:hover:not(:disabled) { border-color: #000000; color:
   border: 2px solid #000000;
   border-radius: 4px;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 .form { display: flex; flex-direction: column; gap: 20px; }
 .field { display: flex; flex-direction: column; gap: 6px; }

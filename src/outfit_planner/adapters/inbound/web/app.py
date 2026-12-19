@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from flask import Flask, abort, flash, redirect, render_template, request, url_for
 from werkzeug import Response
 from werkzeug.datastructures import FileStorage, MultiDict
+from werkzeug.exceptions import InternalServerError
 from werkzeug.serving import run_simple
 
 from outfit_planner.adapters.inbound.web.format import (
@@ -35,7 +36,8 @@ from outfit_planner.adapters.inbound.web.format import (
 )
 from outfit_planner.adapters.inbound.web.settings_form import in_labels, raw_of, sections, values_of
 from outfit_planner.adapters.outbound.imaging.shrink import READABLE
-from outfit_planner.adapters.outbound.storage.files import folder_lock
+from outfit_planner.adapters.outbound.persistence.json_files import CorruptStore
+from outfit_planner.adapters.outbound.storage.files import FolderBusy, folder_lock
 from outfit_planner.application.day_view import DayView, ImageState
 from outfit_planner.application.ports import Image, ImageGenerationFailed
 from outfit_planner.application.wardrobe import WardrobeEntry, item_order
@@ -186,6 +188,18 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
             source = request.headers.get("Origin") or request.headers.get("Referer") or ""
             if urlsplit(source).netloc != request.host:
                 abort(403)
+
+    @web.errorhandler(FolderBusy)
+    def busy(error: FolderBusy) -> tuple[str, int, dict[str, str]]:
+        return render_template("busy.html", again=_again()), 503, {"Retry-After": "5"}
+
+    @web.errorhandler(500)
+    def broken(error: InternalServerError) -> tuple[str, int]:
+        """An error no view expected. Flask has logged it to the terminal; a stored file that
+        cannot be read is named, so the user can deal with it."""
+        cause = error.original_exception
+        damaged = str(cause) if isinstance(cause, CorruptStore) else None
+        return render_template("error.html", damaged=damaged, again=_again()), 500
 
     def locked[**P, R](view: Callable[P, R]) -> Callable[P, R]:
         @functools.wraps(view)
@@ -385,6 +399,11 @@ def _followed_link() -> bool:
         and headers.get("Sec-Fetch-Mode") == "navigate"
         and headers.get("Sec-Fetch-Dest") == "document"
     )
+
+
+def _again() -> str | None:
+    """Where to try a refused request again: the same page, or nowhere for a form sent."""
+    return request.full_path.removesuffix("?") if request.method == "GET" else None
 
 
 def _start_renders(app: App, day: date) -> None:
