@@ -13,10 +13,12 @@ EMPTY = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nEND:VCALENDAR\
 
 
 def calendar(*events: str) -> bytes:
-    """A feed with the events, each given as the lines between BEGIN:VEVENT and END:VEVENT."""
+    """A feed with the events, each given as the lines between BEGIN:VEVENT and END:VEVENT.
+    An event without a UID line gets one of its own."""
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//test//EN"]
     for number, event in enumerate(events):
-        lines += ["BEGIN:VEVENT", f"UID:event-{number}", *event.strip().splitlines(), "END:VEVENT"]
+        uid = [] if "UID:" in event else [f"UID:event-{number}"]
+        lines += ["BEGIN:VEVENT", *uid, *event.strip().splitlines(), "END:VEVENT"]
     return ("\r\n".join([*lines, "END:VCALENDAR"]) + "\r\n").encode()
 
 

@@ -52,6 +52,38 @@ EXDATE;TZID=Europe/Berlin:20261218T090000
     assert parse_appointments(standup, DAY + timedelta(days=1), BERLIN) == []
 
 
+def test_a_moved_or_cancelled_occurrence_follows_its_override() -> None:
+    standup = calendar(
+        """
+UID:standup
+SUMMARY:Standup
+DTSTART;TZID=Europe/Berlin:20261201T090000
+DTEND;TZID=Europe/Berlin:20261201T091500
+RRULE:FREQ=DAILY
+""",
+        """
+UID:standup
+RECURRENCE-ID;TZID=Europe/Berlin:20261217T090000
+SUMMARY:Standup, moved
+DTSTART;TZID=Europe/Berlin:20261217T140000
+DTEND;TZID=Europe/Berlin:20261217T141500
+""",
+        """
+UID:standup
+RECURRENCE-ID;TZID=Europe/Berlin:20261218T090000
+SUMMARY:Standup
+STATUS:CANCELLED
+DTSTART;TZID=Europe/Berlin:20261218T090000
+DTEND;TZID=Europe/Berlin:20261218T091500
+""",
+    )
+
+    assert parse_appointments(standup, DAY, BERLIN) == [
+        Appointment("Standup, moved", at(14), at(14, 15))
+    ]
+    assert parse_appointments(standup, DAY + timedelta(days=1), BERLIN) == []
+
+
 def test_an_all_day_event_runs_from_midnight_to_midnight() -> None:
     holiday = calendar("SUMMARY:Holiday\nDTSTART;VALUE=DATE:20261217")
 
