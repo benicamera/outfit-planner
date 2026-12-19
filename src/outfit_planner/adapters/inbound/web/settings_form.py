@@ -90,6 +90,10 @@ IMAGING_ROWS = {
         "Each photo is shrunk to this many pixels, because the API bills by input size.",
     ),
     "request_timeout_s": ("Request timeout (s)", "How long one request to the API may take."),
+    "render_timeout_min": (
+        "Render timeout (min)",
+        "A picture still not drawn after this long counts as failed.",
+    ),
     "prompt_upsampling": ("Let the model expand the prompt", ""),
     "scene_from_appointments": (
         "Set each image in a scene for the day's appointments",

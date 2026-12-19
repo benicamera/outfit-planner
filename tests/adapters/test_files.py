@@ -1,12 +1,14 @@
 import hashlib
 from pathlib import Path
 
+import pytest
+
 from outfit_planner.adapters.outbound.storage.files import (
     FileImageStore,
     FilePhotoStore,
     FileUserPhoto,
 )
-from outfit_planner.application.ports import Image
+from outfit_planner.application.ports import Image, PhotoUnavailable
 from outfit_planner.domain.outfit import OutfitKey
 
 PNG = Image(b"\x89PNG\r\n\x1a\nfront", "image/png")
@@ -34,6 +36,16 @@ def test_a_photo_of_an_unknown_type_comes_back_as_bytes(tmp_path: Path) -> None:
     ref = store.put(Image(b"raw", "application/x-unknown"))
 
     assert store.get(ref) == Image(b"raw", "application/octet-stream")
+
+
+def test_a_photo_that_is_gone_is_unavailable(tmp_path: Path) -> None:
+    store = FilePhotoStore(tmp_path)
+    ref = store.put(PNG)
+    for path in tmp_path.iterdir():
+        path.unlink()
+
+    with pytest.raises(PhotoUnavailable):
+        store.get(ref)
 
 
 JPEG = Image(b"\xff\xd8\xffme", "image/jpeg")
