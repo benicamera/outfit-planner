@@ -28,11 +28,24 @@ def test_revising_bumps_the_revision_and_keeps_the_photo_unless_replaced() -> No
     assert (rephotographed.revision, rephotographed.photo) == (3, PhotoRef("new"))
 
 
+def test_revising_with_nothing_changed_keeps_the_revision() -> None:
+    tee = item("tee", Category.TOP)
+
+    assert tee.revise(tee.details) == tee
+    assert tee.revise(tee.details, tee.photo) == tee
+
+
 def test_retiring_keeps_the_item() -> None:
     retired = item("tee", Category.TOP).retire()
 
     assert retired.retired
     assert retired.id == "tee"
+
+
+def test_unretiring_brings_the_item_back_as_it_was() -> None:
+    tee = item("tee", Category.TOP)
+
+    assert tee.retire().unretire() == tee
 
 
 @pytest.mark.parametrize(("wears", "days"), [(0, 2), (1, -1)])

@@ -65,6 +65,7 @@ from outfit_planner.domain.wardrobe import (
     MAX_WARMTH,
     MIN_WARMTH,
     Category,
+    ClothingItem,
     DressCode,
     ItemDetails,
     ItemId,
@@ -119,12 +120,14 @@ class FormError(Exception):
 
 @dataclass(frozen=True)
 class Filter:
-    """A way to narrow the wardrobe: by category, by being in the wash, or not at all."""
+    """A way to narrow the wardrobe: by category, by being in the wash, or not at all. The
+    retired filter shows the retired items instead of the active ones."""
 
     value: str
     label: str
     category: Category | None = None
     washing: bool = False
+    retired: bool = False
 
     def keeps(self, entry: WardrobeEntry) -> bool:
         if self.washing:
@@ -141,6 +144,7 @@ FILTERS = [
     Filter("shoes", "Shoes", Category.SHOES),
     Filter("accessory", "Accessories", Category.ACCESSORY),
     Filter("wash", "In the wash", washing=True),
+    Filter("retired", "Retired", retired=True),
 ]
 
 
@@ -276,12 +280,17 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
     def wardrobe() -> str:
         chosen = _filter(request.args.get("type", ""))
         entries = app.wardrobe_view(app.clock.today())
+        if chosen.retired:
+            retired = sorted(app.wardrobe.retired_items(), key=item_order)
+            shown = [WardrobeEntry(item, None) for item in retired]
+        else:
+            shown = [entry for entry in entries if chosen.keeps(entry)]
         return render_template(
             "wardrobe.html",
             page="wardrobe",
             filters=FILTERS,
             chosen=chosen,
-            entries=[entry for entry in entries if chosen.keeps(entry)],
+            entries=shown,
             total=len(entries),
             washing=sum(entry.in_wash_until is not None for entry in entries),
         )
@@ -289,6 +298,31 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
     @web.get("/wardrobe/new")
     def new_item() -> str:
         return _item_form(MultiDict())
+
+    @web.get("/wardrobe/<item_id>/edit")
+    @locked
+    def edit_item(item_id: str) -> str:
+        item = _item(app, item_id)
+        return _item_form(_form_of(item.details), item=item, back=request.args.get("type", ""))
+
+    @web.post("/wardrobe/<item_id>/edit")
+    @locked
+    def revise_item(item_id: str) -> Response | tuple[str, int]:
+        """Saves the form over the item. A photo is optional here and, when one is chosen,
+        goes through the same checks as a new item's."""
+        item = _item(app, item_id)
+        upload = request.files.get("photo")
+        back = request.form.get("type", "")
+        try:
+            details = _details(request.form)
+            photo = _photo(upload) if upload and upload.filename else None
+            revised = app.revise_item(item.id, details, photo)
+        except FormError as error:
+            return _item_form(request.form, str(error), item, back), 400
+        except DomainError as error:
+            return _item_form(request.form, _refusal(error), item, back), 400
+        flash(f"Saved {revised.details.name}.")
+        return redirect(_back_to_wardrobe())
 
     @web.post("/wardrobe/add")
     @locked
@@ -313,6 +347,17 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
             flash(_refusal(error))
         else:
             flash(f"Retired {retired.details.name}. Past days still show it.")
+        return redirect(_back_to_wardrobe())
+
+    @web.post("/wardrobe/<item_id>/restore")
+    @locked
+    def restore(item_id: str) -> Response:
+        try:
+            restored = app.unretire_item(_item_id(item_id))
+        except DomainError as error:
+            flash(_refusal(error))
+        else:
+            flash(f"Restored {restored.details.name}. It can be suggested again.")
         return redirect(_back_to_wardrobe())
 
     @web.post("/wardrobe/<item_id>/wash")
@@ -468,17 +513,51 @@ def _item_id(text: str) -> ItemId:
     return ItemId(text)
 
 
-def _item_form(form: MultiDict[str, str], error: str | None = None) -> str:
+def _item(app: App, text: str) -> ClothingItem:
+    """The item a page's address names, retired or not; any other address is not found."""
+    try:
+        [item] = app.wardrobe.get_many([_item_id(text)])
+    except ItemNotFound:
+        abort(404)
+    return item
+
+
+def _item_form(
+    form: MultiDict[str, str],
+    error: str | None = None,
+    item: ClothingItem | None = None,
+    back: str = "",
+) -> str:
+    """The form to add an item or, given `item`, to edit it. `back` is the wardrobe filter
+    the page returns to."""
     return render_template(
-        "new_item.html",
+        "item.html",
         page="wardrobe",
         form=form,
         error=error,
+        item=item,
+        back=_filter(back).value,
         categories=list(Category),
         warmths=range(MIN_WARMTH, MAX_WARMTH + 1),
         dress_codes=list(DressCode),
         accept=",".join(sorted(READABLE)),
     )
+
+
+def _form_of(details: ItemDetails) -> MultiDict[str, str]:
+    """The item form filled in with the item's details, as `_details` reads it back."""
+    fields = [
+        ("name", details.name),
+        ("category", details.category.value),
+        ("warmth", str(details.warmth)),
+        *(("dress_code", code.name.lower()) for code in sorted(details.dress_codes)),
+        ("colors", ", ".join(details.colors)),
+        ("description", details.description),
+        *([("waterproof", "on")] if details.waterproof else []),
+    ]
+    if details.wash is not None:
+        fields += [("wash_wears", str(details.wash.wears)), ("wash_days", str(details.wash.days))]
+    return MultiDict(fields)
 
 
 def _details(form: MultiDict[str, str]) -> ItemDetails:

@@ -8,6 +8,7 @@ from outfit_planner.application.wardrobe import (
     GetWardrobeView,
     RetireItem,
     ReviseItem,
+    UnretireItem,
     WashItem,
 )
 from outfit_planner.domain.errors import InvalidItem, ItemNotFound
@@ -51,6 +52,17 @@ def test_retiring_hides_the_item_from_curation_but_keeps_it() -> None:
 
     assert items.active_items() == []
     assert items.get_many([added.id])[0].retired
+
+
+def test_unretiring_makes_the_item_active_again() -> None:
+    items, photos = InMemoryWardrobe(), InMemoryPhotoStore()
+    added = AddItem(items, photos)(details("tee", Category.TOP), PHOTO)
+    RetireItem(items)(added.id)
+
+    restored = UnretireItem(items)(added.id)
+
+    assert restored == added
+    assert (items.active_items(), items.retired_items()) == ([added], [])
 
 
 def test_retiring_an_unknown_item_is_rejected() -> None:
