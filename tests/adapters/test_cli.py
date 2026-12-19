@@ -10,6 +10,8 @@ import pytest
 
 from outfit_planner.adapters.inbound.cli.main import main
 from tests.adapters.fake_bfl import API_KEY, FakeBfl, running
+from tests.adapters.fake_feed import FakeFeed, calendar
+from tests.adapters.fake_feed import running as serving_feed
 
 DAY = "2026-12-17"
 SHORT = 8
@@ -398,6 +400,61 @@ def test_the_api_key_file_in_the_data_folder_is_read(
     assert result.code == 0
     assert set(bfl.poll_keys) <= {API_KEY}
     assert len(bfl.submitted) == 3
+
+
+@pytest.fixture
+def feed(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeFeed]:
+    """A local calendar feed with a dentist's appointment at 09:00 on DAY. The time has no
+    zone, so it is 09:00 in any local time."""
+    monkeypatch.setenv("no_proxy", "*")
+    with serving_feed() as fake:
+        fake.body = calendar("SUMMARY:Dentist\nDTSTART:20261217T090000\nDTEND:20261217T100000")
+        yield fake
+
+
+def test_today_curates_for_the_appointments_in_the_calendar_feed(
+    cli: Cli, ids: dict[str, str], feed: FakeFeed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OUTFIT_PLANNER_CALENDAR_URL", feed.url)
+
+    result = cli("today", "--date", DAY)
+
+    assert (result.code, result.err) == (0, "")
+    assert "appointments: 09:00-10:00 Dentist" in result.out.splitlines()
+
+
+def test_the_calendar_url_file_in_the_data_folder_is_read(
+    cli: Cli, ids: dict[str, str], feed: FakeFeed, tmp_path: Path
+) -> None:
+    (tmp_path / "data" / "calendar_url").write_text(feed.url + "\n")
+
+    result = cli("today", "--date", DAY)
+
+    assert "appointments: 09:00-10:00 Dentist" in result.out.splitlines()
+
+
+def test_a_calendar_feed_that_refuses_leaves_the_day_without_appointments(
+    cli: Cli, ids: dict[str, str], feed: FakeFeed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OUTFIT_PLANNER_CALENDAR_URL", feed.url)
+    feed.status = 404
+
+    result = cli("today", "--date", DAY)
+
+    assert result.code == 0
+    assert "appointments: unavailable" in result.out.splitlines()
+    assert len(result.outfits) == 3
+
+
+def test_a_calendar_url_that_is_not_a_web_address_is_an_error(
+    cli: Cli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OUTFIT_PLANNER_CALENDAR_URL", "ftp://example.com/calendar.ics")
+
+    result = cli("today", "--date", DAY)
+
+    assert result.code == 1
+    assert "calendar URL" in result.err
 
 
 def test_collect_with_nothing_rendering_prints_nothing(cli: Cli) -> None:

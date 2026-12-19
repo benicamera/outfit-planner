@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
+from outfit_planner.adapters.outbound.calendar.ics_feed import IcsCalendar
 from outfit_planner.adapters.outbound.calendar.unavailable import NoCalendar
 from outfit_planner.adapters.outbound.clock import SystemClock
 from outfit_planner.adapters.outbound.imaging.bfl_flux import BflFluxImageGenerator
@@ -24,6 +26,7 @@ from outfit_planner.adapters.outbound.weather.open_meteo import NoWeather, OpenM
 from outfit_planner.application.curate_day import CurateDay
 from outfit_planner.application.day_view import GetDayView
 from outfit_planner.application.ports import (
+    AppointmentSource,
     Clock,
     ItemPhotoStore,
     OutfitImageGenerator,
@@ -47,12 +50,14 @@ from outfit_planner.application.wardrobe import (
     WashItem,
 )
 from outfit_planner.application.wear import ChooseOutfit, RecordWornOutfit
-from outfit_planner.config import Settings, load_settings
+from outfit_planner.config import Location, Settings, load_settings
 from outfit_planner.domain.curation import RuleBasedCurator
 from outfit_planner.domain.errors import InvalidSettings
 
 API_KEY_VARIABLE = "BFL_API_KEY"
 API_KEY_FILE = "bfl_api_key"
+CALENDAR_URL_VARIABLE = "OUTFIT_PLANNER_CALENDAR_URL"
+CALENDAR_URL_FILE = "calendar_url"
 
 
 @dataclass(frozen=True)
@@ -87,7 +92,8 @@ class App:
 def build_app(data_dir: Path) -> App:
     """Wires the app over a data folder: `settings.json`, `wardrobe.json`, `days/`, `photos/`,
     `user/` (the photo of the user that outfit images show), `images/` (the generated
-    images), `renders.json` (the renders under way) and, optionally, `bfl_api_key`."""
+    images), `renders.json` (the renders under way) and, optionally, the secrets
+    `bfl_api_key` and `calendar_url`."""
     settings_file = data_dir / "settings.json"
     settings = load_settings(settings_file) if settings_file.exists() else Settings()
     location = settings.location
@@ -104,6 +110,7 @@ def build_app(data_dir: Path) -> App:
     images = FileImageStore(data_dir / "images")
     jobs = JsonRenderJobs(data_dir / "renders.json")
     generator = _image_generator(data_dir, settings)
+    calendar = _calendar(data_dir, location)
     plan = PlanDayRenders(
         wardrobe,
         suggestions,
@@ -112,7 +119,7 @@ def build_app(data_dir: Path) -> App:
         scene_from_appointments=settings.imaging.scene_from_appointments,
     )
     return App(
-        curate_day=CurateDay(wardrobe, suggestions, weather, NoCalendar(), curator),
+        curate_day=CurateDay(wardrobe, suggestions, weather, calendar, curator),
         reroll_day=RerollDay(wardrobe, suggestions, curator),
         choose_outfit=ChooseOutfit(suggestions),
         record_worn_outfit=RecordWornOutfit(suggestions, wardrobe),
@@ -138,15 +145,29 @@ def build_app(data_dir: Path) -> App:
 
 
 def _image_generator(data_dir: Path, settings: Settings) -> OutfitImageGenerator:
-    """BFL with the API key from the environment or, for scheduled runs that do not see the
-    shell's environment, from the `bfl_api_key` file in the data folder."""
-    key = os.environ.get(API_KEY_VARIABLE, "").strip()
-    key_file = data_dir / API_KEY_FILE
-    if not key and key_file.is_file():
-        try:
-            key = key_file.read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError) as error:
-            raise InvalidSettings(f"cannot read {key_file}: {error}") from error
+    key = _secret(data_dir, API_KEY_VARIABLE, API_KEY_FILE)
     if not key:
+        key_file = data_dir / API_KEY_FILE
         return NoImageGenerator(f"no BFL API key: set {API_KEY_VARIABLE} or write it to {key_file}")
     return BflFluxImageGenerator(key, settings.imaging)
+
+
+def _calendar(data_dir: Path, location: Location | None) -> AppointmentSource:
+    """The ICS feed in the user's time zone, or the machine's local time without a location."""
+    url = _secret(data_dir, CALENDAR_URL_VARIABLE, CALENDAR_URL_FILE)
+    if not url:
+        return NoCalendar()
+    return IcsCalendar(url, None if location is None else ZoneInfo(location.timezone))
+
+
+def _secret(data_dir: Path, variable: str, filename: str) -> str:
+    """A secret from the environment or, for scheduled runs that do not see the shell's
+    environment, from the file `filename` in the data folder. Empty when neither has it."""
+    value = os.environ.get(variable, "").strip()
+    path = data_dir / filename
+    if not value and path.is_file():
+        try:
+            value = path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as error:
+            raise InvalidSettings(f"cannot read {path}: {error}") from error
+    return value
