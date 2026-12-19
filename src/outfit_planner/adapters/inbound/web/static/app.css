@@ -359,7 +359,7 @@ textarea { min-height: 88px; resize: vertical; }
 .item-actions { display: flex; flex-wrap: wrap; gap: 0 16px; }
 .item-actions .text-button { font-size: 15px; padding: 8px 2px; }
 
-/* Phone: a vertical feed, one outfit per screen, the picture filling it. */
+/* Phone: a feed swiped left and right, one outfit per screen, the picture filling it. */
 
 @media (max-width: 899px) {
   .site { padding: 12px 16px 0; }
@@ -396,11 +396,13 @@ textarea { min-height: 88px; resize: vertical; }
   .picker { display: none; }
 
   .feed {
-    display: block;
+    display: flex;
     height: 100vh;
     height: 100dvh;
-    overflow-y: auto;
-    scroll-snap-type: y mandatory;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
     scrollbar-width: none;
     background: #EBEBEB;
   }
@@ -408,6 +410,8 @@ textarea { min-height: 88px; resize: vertical; }
   .outfit, .outfit[data-shown] {
     display: block;
     position: relative;
+    flex: 0 0 100%;
+    width: 100%;
     height: 100vh;
     height: 100dvh;
     overflow: hidden;

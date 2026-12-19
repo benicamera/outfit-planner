@@ -49,13 +49,16 @@ def test_a_wide_screen_shows_one_outfit_and_picks_the_others(site: str, desktop:
     expect(shown(desktop).locator(".items li")).to_have_text(second)
 
 
-def test_a_phone_shows_the_outfits_as_a_feed_of_full_screens(site: str, phone: Page) -> None:
+def test_a_phone_shows_the_outfits_side_by_side_as_full_screens(site: str, phone: Page) -> None:
     phone.goto(site)
 
     expect(phone.locator(".picker")).to_be_hidden()
     expect(phone.get_by_text(short_date(date.today())).first).to_be_visible()
     sections = phone.locator("section.outfit")
     expect(sections).to_have_count(3)
+    boxes = [section.bounding_box() or {} for section in sections.all()]
+    assert [box.get("y") for box in boxes] == [0, 0, 0]
+    assert [box.get("x") for box in boxes] == [0, PHONE["width"], 2 * PHONE["width"]]
     for number, items in enumerate(outfits(phone), start=1):
         section = sections.nth(number - 1)
         section.scroll_into_view_if_needed()
