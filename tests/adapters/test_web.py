@@ -1,3 +1,4 @@
+import io
 import json
 import re
 import socket
@@ -7,7 +8,7 @@ import threading
 import time
 import urllib.request
 from collections.abc import Iterator
-from datetime import date
+from datetime import date, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from flask.testing import FlaskClient
 from werkzeug.test import TestResponse
 
 from outfit_planner.adapters.inbound.web.app import create_app
-from outfit_planner.adapters.inbound.web.format import long_date
+from outfit_planner.adapters.inbound.web.format import long_date, short_date
 from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.ports import Image
 from outfit_planner.bootstrap import build_app
@@ -152,7 +153,7 @@ def test_a_wardrobe_too_small_for_three_outfits_says_what_to_add(client: FlaskCl
     page = text(_page(client))
 
     assert "Not enough clothes yet" in page
-    assert "Add an item from a terminal with outfit-planner add" in page
+    assert "Add an item" in page
 
 
 def test_without_an_api_key_the_pictures_say_they_need_one(
@@ -417,6 +418,149 @@ def test_the_status_of_the_pictures_follows_their_renders(
     assert second == dict.fromkeys(keys, "ready")
     assert (served.status_code, served.data) == (200, bfl.image)
     assert text(_page(client)).count("Your picture is being drawn.") == 0
+
+
+def _headings(page: str) -> list[str]:
+    return re.findall(r"<h2>([^<]*)</h2>", page)
+
+
+def _add_form(**fields: object) -> dict[str, object]:
+    """A filled-in form for a new item: a shirt with a photo, changed by `fields`."""
+    form: dict[str, object] = {
+        "name": "shirt",
+        "category": "top",
+        "warmth": "2",
+        "dress_code": ["casual", "smart_casual"],
+        "colors": "white, blue ",
+        "description": "",
+        "wash_wears": "",
+        "wash_days": "",
+        "photo": (io.BytesIO(_png(12)), "shirt.png", "image/png"),
+    }
+    return {key: value for key, value in (form | fields).items() if value is not None}
+
+
+def test_the_wardrobe_shows_every_item_with_its_photo(
+    client: FlaskClient, items: dict[str, ClothingItem]
+) -> None:
+    page = _page(client, "/wardrobe")
+
+    assert "8 items." in text(page)
+    assert sorted(_headings(page)) == sorted(items)
+    for item in items.values():
+        assert f'src="/photos/{item.photo}"' in page
+    assert "Top. Warmth 1 of 5. Casual." in text(page)
+    assert "Outerwear. Warmth 4 of 5. Casual. Waterproof." in text(page)
+
+
+@pytest.mark.parametrize(
+    ("kind", "names"),
+    [
+        ("shoes", ["boots", "sneakers"]),
+        ("top", ["sweater", "tee"]),
+        ("one-piece", ["dress"]),
+        ("wash", []),
+        ("nonsense", [name for name, *_ in WARDROBE]),
+    ],
+)
+def test_a_filter_shows_only_its_items(
+    client: FlaskClient, items: dict[str, ClothingItem], kind: str, names: list[str]
+) -> None:
+    page = _page(client, f"/wardrobe?type={kind}")
+
+    assert sorted(_headings(page)) == sorted(names)
+    assert "8 items." in text(page)
+
+
+def test_an_item_is_added_with_its_photo(client: FlaskClient, data: Path) -> None:
+    response = client.post(
+        "/wardrobe/add",
+        data=_add_form(waterproof="on", wash_wears="2", wash_days="1"),
+        headers=SAME_SITE,
+    )
+    page = _page(client, response.location)
+
+    [shirt] = build_app(data).wardrobe.active_items()
+    assert (response.status_code, response.location) == (302, "/wardrobe")
+    assert "Added shirt." in text(page)
+    assert _headings(page) == ["shirt"]
+    assert shirt.details.colors == ("white", "blue")
+    assert shirt.details.waterproof
+    assert client.get(f"/photos/{shirt.photo}").data == _png(12)
+
+
+@pytest.mark.parametrize(
+    ("fields", "refusal"),
+    [
+        ({"photo": None}, "Choose a photo of the item."),
+        (
+            {"photo": (io.BytesIO(b"avif"), "shirt.avif", "image/avif")},
+            "The photo must be a BMP, JPEG, PNG, TIFF or WEBP image.",
+        ),
+        ({"dress_code": None}, "An item must suit at least one dress code."),
+        ({"category": "hat"}, "Choose the kind of item."),
+        ({"warmth": "9"}, "Warmth must be 1 to 5, got 9."),
+        ({"wash_wears": "2"}, "Give both the wears before a wash and the days it takes."),
+        ({"name": "  "}, "An item needs a name."),
+    ],
+)
+def test_an_item_that_cannot_be_added_is_refused_on_the_form(
+    client: FlaskClient, data: Path, fields: dict[str, object], refusal: str
+) -> None:
+    response = client.post("/wardrobe/add", data=_add_form(**fields), headers=SAME_SITE)
+
+    page = response.get_data(as_text=True)
+    assert response.status_code == 400
+    assert refusal in text(page)
+    assert 'value="white, blue "' in page
+    assert build_app(data).wardrobe.active_items() == []
+
+
+def test_a_retired_item_leaves_the_wardrobe(
+    client: FlaskClient, items: dict[str, ClothingItem]
+) -> None:
+    response = _post(client, f"/wardrobe/{items['boots'].id}/retire", {"type": "shoes"})
+    page = _page(client, response.location)
+
+    assert response.location == "/wardrobe?type=shoes"
+    assert "Retired boots. Past days still show it." in text(page)
+    assert _headings(page) == ["sneakers"]
+
+
+def test_a_washed_item_is_in_the_wash_for_its_days(client: FlaskClient, data: Path) -> None:
+    client.post("/wardrobe/add", data=_add_form(wash_wears="3", wash_days="3"), headers=SAME_SITE)
+    [shirt] = build_app(data).wardrobe.active_items()
+
+    response = _post(client, f"/wardrobe/{shirt.id}/wash")
+    page = text(_page(client, response.location))
+    washing = _page(client, "/wardrobe?type=wash")
+
+    assert "Marked shirt as washed." in page
+    assert f"In the wash until {short_date(date.today() + timedelta(days=2))}" in page
+    assert "1 item. 1 is in the wash." in page
+    assert _headings(washing) == ["shirt"]
+
+
+def test_an_item_without_a_wash_cycle_is_not_washed(
+    client: FlaskClient, items: dict[str, ClothingItem]
+) -> None:
+    response = _post(client, f"/wardrobe/{items['coat'].id}/wash")
+    page = _page(client, response.location)
+
+    assert "Coat has no wash cycle." in text(page)
+    assert "In the wash until" not in text(page)
+
+
+@pytest.mark.parametrize("action", ["retire", "wash"])
+def test_an_item_id_that_is_malformed_or_unknown_changes_nothing(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path, action: str
+) -> None:
+    malformed = _post(client, f"/wardrobe/..%2Fwardrobe/{action}")
+    unknown = _post(client, f"/wardrobe/{'0' * 32}/{action}")
+
+    assert malformed.status_code == 404
+    assert "An item you picked is not in your wardrobe." in text(_page(client, unknown.location))
+    assert len(build_app(data).wardrobe.active_items()) == len(items)
 
 
 def _free_port() -> int:

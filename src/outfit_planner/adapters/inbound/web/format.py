@@ -1,4 +1,4 @@
-"""How the web UI words dates, the weather and appointments."""
+"""How the web UI words dates, the weather, appointments and items."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from collections.abc import Iterable, Sequence
 from datetime import date
 
 from outfit_planner.domain.context import Appointment, DailyWeather
-from outfit_planner.domain.wardrobe import ClothingItem, DressCode
+from outfit_planner.domain.wardrobe import MAX_WARMTH, ClothingItem, DressCode
 
 RAIN_WORTH_SAYING = 20
 RAIN_LIKELY = 50
@@ -50,6 +50,27 @@ def dress_code_name(code: DressCode) -> str:
 
 def names(items: Iterable[ClothingItem]) -> str:
     return ", ".join(item.details.name for item in items)
+
+
+def item_meta(item: ClothingItem) -> str:
+    """For example: Top. Warmth 3 of 5. Casual and smart casual. Waterproof."""
+    details = item.details
+    codes = _listed([dress_code_name(code) for code in sorted(details.dress_codes)])
+    parts = [details.category.value, f"warmth {details.warmth} of {MAX_WARMTH}", codes]
+    if details.waterproof:
+        parts.append("waterproof")
+    return " ".join(part[:1].upper() + part[1:] + "." for part in parts)
+
+
+def wardrobe_count(items: int, washing: int) -> str:
+    count = f"{items} item{'' if items == 1 else 's'}."
+    if not washing:
+        return count
+    return f"{count} {washing} {'is' if washing == 1 else 'are'} in the wash."
+
+
+def _listed(words: list[str]) -> str:
+    return " and ".join([", ".join(words[:-1]), words[-1]]) if len(words) > 1 else words[0]
 
 
 def _temperatures(weather: DailyWeather) -> str:

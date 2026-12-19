@@ -12,26 +12,32 @@ import logging
 import re
 import secrets
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from flask import Flask, abort, flash, redirect, render_template, request, url_for
 from werkzeug import Response
+from werkzeug.datastructures import FileStorage, MultiDict
 from werkzeug.serving import run_simple
 
 from outfit_planner.adapters.inbound.web.format import (
     appointments_sentence,
+    dress_code_name,
+    item_meta,
     long_date,
     names,
     short_date,
+    wardrobe_count,
     weather_sentence,
     weather_short,
 )
+from outfit_planner.adapters.outbound.imaging.shrink import READABLE
 from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.day_view import DayView, ImageState
 from outfit_planner.application.ports import Image, ImageGenerationFailed
-from outfit_planner.application.wardrobe import item_order
+from outfit_planner.application.wardrobe import WardrobeEntry, item_order
 from outfit_planner.bootstrap import App, build_app
 from outfit_planner.domain.errors import (
     AlreadyWorn,
@@ -41,7 +47,16 @@ from outfit_planner.domain.errors import (
     NotEnoughOutfits,
 )
 from outfit_planner.domain.outfit import OutfitKey
-from outfit_planner.domain.wardrobe import Category, ItemId, PhotoRef
+from outfit_planner.domain.wardrobe import (
+    MAX_WARMTH,
+    MIN_WARMTH,
+    Category,
+    DressCode,
+    ItemDetails,
+    ItemId,
+    PhotoRef,
+    WashCycle,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,12 +65,14 @@ LOOPBACK = ["localhost", "127.0.0.1", "::1"]
 so a web page cannot reach the app through a domain name that points at this machine."""
 WILDCARDS = {"", "0.0.0.0", "::"}
 HASH = re.compile(r"[0-9a-f]{64}")
+ITEM_ID = re.compile(r"[0-9a-f]{32}")
+MAX_UPLOAD = 32 * 1024 * 1024
 IMMUTABLE = "public, max-age=31536000, immutable"
 REFUSALS: dict[type[DomainError], str] = {
     AlreadyWorn: "You have worn an outfit today, so there are no new ones to show.",
     NotEnoughOutfits: "Your wardrobe has no three new outfits left for today.",
     DayNotFound: "Today's outfits are not ready yet. Open Today first.",
-    ItemNotFound: "One of those items is not in your wardrobe.",
+    ItemNotFound: "An item you picked is not in your wardrobe.",
 }
 """Refusals whose domain message is not meant for the user; the rest are shown as they are."""
 WORN_FIELDS = [
@@ -70,6 +87,37 @@ WORN_FIELDS = [
 several items."""
 
 
+class FormError(Exception):
+    """A form field that names nothing usable."""
+
+
+@dataclass(frozen=True)
+class Filter:
+    """A way to narrow the wardrobe: by category, by being in the wash, or not at all."""
+
+    value: str
+    label: str
+    category: Category | None = None
+    washing: bool = False
+
+    def keeps(self, entry: WardrobeEntry) -> bool:
+        if self.washing:
+            return entry.in_wash_until is not None
+        return self.category is None or entry.item.category is self.category
+
+
+FILTERS = [
+    Filter("", "All"),
+    Filter("top", "Tops", Category.TOP),
+    Filter("bottom", "Bottoms", Category.BOTTOM),
+    Filter("one-piece", "One-pieces", Category.ONE_PIECE),
+    Filter("outerwear", "Outerwear", Category.OUTERWEAR),
+    Filter("shoes", "Shoes", Category.SHOES),
+    Filter("accessory", "Accessories", Category.ACCESSORY),
+    Filter("wash", "In the wash", washing=True),
+]
+
+
 def serve(data_dir: Path, host: str, port: int) -> None:
     """Serves the web UI until interrupted. Bound to all interfaces, it trusts any host name."""
     trusted = None if host in WILDCARDS else [*LOOPBACK, host]
@@ -82,11 +130,15 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
     web = Flask(__name__)
     web.secret_key = secrets.token_bytes(32)
     web.config["TRUSTED_HOSTS"] = trusted_hosts
+    web.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD
     for each in (
         appointments_sentence,
+        dress_code_name,
+        item_meta,
         long_date,
         names,
         short_date,
+        wardrobe_count,
         weather_sentence,
         weather_short,
     ):
@@ -174,6 +226,61 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
             return redirect(url_for("today"))
         return render_template("earlier.html", page="today", view=view)
 
+    @web.get("/wardrobe")
+    @locked
+    def wardrobe() -> str:
+        chosen = _filter(request.args.get("type", ""))
+        entries = app.wardrobe_view(app.clock.today())
+        return render_template(
+            "wardrobe.html",
+            page="wardrobe",
+            filters=FILTERS,
+            chosen=chosen,
+            entries=[entry for entry in entries if chosen.keeps(entry)],
+            total=len(entries),
+            washing=sum(entry.in_wash_until is not None for entry in entries),
+        )
+
+    @web.get("/wardrobe/new")
+    def new_item() -> str:
+        return _item_form(MultiDict())
+
+    @web.post("/wardrobe/add")
+    @locked
+    def add_item() -> Response | tuple[str, int]:
+        try:
+            details = _details(request.form)
+            photo = _photo(request.files.get("photo"))
+            added = app.add_item(details, photo)
+        except FormError as error:
+            return _item_form(request.form, str(error)), 400
+        except DomainError as error:
+            return _item_form(request.form, _refusal(error)), 400
+        flash(f"Added {added.details.name}.")
+        return redirect(url_for("wardrobe"))
+
+    @web.post("/wardrobe/<item_id>/retire")
+    @locked
+    def retire(item_id: str) -> Response:
+        try:
+            retired = app.retire_item(_item_id(item_id))
+        except DomainError as error:
+            flash(_refusal(error))
+        else:
+            flash(f"Retired {retired.details.name}. Past days still show it.")
+        return redirect(_back_to_wardrobe())
+
+    @web.post("/wardrobe/<item_id>/wash")
+    @locked
+    def wash(item_id: str) -> Response:
+        try:
+            washed = app.wash_item(_item_id(item_id), app.clock.today())
+        except DomainError as error:
+            flash(_refusal(error))
+        else:
+            flash(f"Marked {washed.details.name} as washed.")
+        return redirect(_back_to_wardrobe())
+
     @web.get("/images/status")
     @locked
     def image_states() -> dict[str, str]:
@@ -232,6 +339,75 @@ def _wore_form(app: App, selected: set[ItemId], error: str | None = None) -> str
         if (items := [item for item in active if item.category == category])
     ]
     return render_template("wore.html", page="today", fields=fields, selected=selected, error=error)
+
+
+def _filter(value: str) -> Filter:
+    return next((each for each in FILTERS if each.value == value), FILTERS[0])
+
+
+def _back_to_wardrobe() -> str:
+    """The wardrobe as the form's page showed it, filter included."""
+    return url_for("wardrobe", type=_filter(request.form.get("type", "")).value or None)
+
+
+def _item_id(text: str) -> ItemId:
+    if not ITEM_ID.fullmatch(text):
+        abort(404)
+    return ItemId(text)
+
+
+def _item_form(form: MultiDict[str, str], error: str | None = None) -> str:
+    return render_template(
+        "new_item.html",
+        page="wardrobe",
+        form=form,
+        error=error,
+        categories=list(Category),
+        warmths=range(MIN_WARMTH, MAX_WARMTH + 1),
+        dress_codes=list(DressCode),
+        accept=",".join(sorted(READABLE)),
+    )
+
+
+def _details(form: MultiDict[str, str]) -> ItemDetails:
+    try:
+        category = Category(form.get("category", ""))
+    except ValueError:
+        raise FormError("Choose the kind of item.") from None
+    try:
+        warmth = int(form.get("warmth", ""))
+    except ValueError:
+        raise FormError(f"Warmth is a number from {MIN_WARMTH} to {MAX_WARMTH}.") from None
+    codes = [code for code in DressCode if code.name.lower() in form.getlist("dress_code")]
+    colors = (part.strip() for part in form.get("colors", "").split(","))
+    return ItemDetails(
+        name=form.get("name", "").strip(),
+        category=category,
+        warmth=warmth,
+        dress_codes=frozenset(codes),
+        colors=tuple(color for color in colors if color),
+        description=form.get("description", "").strip(),
+        waterproof="waterproof" in form,
+        wash=_wash_cycle(form.get("wash_wears", ""), form.get("wash_days", "")),
+    )
+
+
+def _wash_cycle(wears: str, days: str) -> WashCycle | None:
+    if not wears.strip() and not days.strip():
+        return None
+    try:
+        return WashCycle(int(wears), int(days))
+    except ValueError:
+        raise FormError("Give both the wears before a wash and the days it takes.") from None
+
+
+def _photo(upload: FileStorage | None) -> Image:
+    if upload is None or not upload.filename:
+        raise FormError("Choose a photo of the item.")
+    if upload.mimetype not in READABLE:
+        kinds = sorted(kind.removeprefix("image/").upper() for kind in READABLE)
+        raise FormError(f"The photo must be a {', '.join(kinds[:-1])} or {kinds[-1]} image.")
+    return Image(upload.read(), upload.mimetype)
 
 
 def _shown(view: DayView, asked: str) -> int:
