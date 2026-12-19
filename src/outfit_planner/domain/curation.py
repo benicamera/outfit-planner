@@ -4,6 +4,12 @@ The curator keeps the combinations that suit the weather and the day's dress cod
 each by what the user wore before, and draws three of them at random, weighted by score.
 The combinations leave accessories out. Accessories are optional, and no rule below
 scores them, so adding them would only multiply the search by their number.
+
+A large wardrobe has millions of combinations, so the curator does not build them all.
+Items that the day's fit cannot tell apart form a group, and the fit is worked out once per
+combination of groups. Only the groups that suit the day are combined into outfits, and
+from a large group only the items worn most and a few drawn at random take part. The
+outfit that scores best is searched for among all the items, so it is never left out.
 """
 
 from __future__ import annotations
@@ -12,7 +18,7 @@ import itertools
 import math
 import random
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -70,6 +76,12 @@ class CurationSettings:
 
 DEFAULT_SETTINGS = CurationSettings()
 
+MOST_WORN = 3
+"""How many of a group's items worn most take part in the outfits."""
+ALSO_DRAWN = 1
+"""How many of a group's other items take part, drawn at random each round, so that items
+worn seldom or never still come up."""
+
 
 def infer_dress_code(
     appointment: Appointment, settings: CurationSettings = DEFAULT_SETTINGS
@@ -105,6 +117,8 @@ def target_warmth(weather: DailyWeather, settings: CurationSettings = DEFAULT_SE
 
 
 _BASE_CATEGORIES = frozenset({Category.TOP, Category.BOTTOM, Category.ONE_PIECE})
+_WARMING = _BASE_CATEGORIES | {Category.OUTERWEAR}
+"""The categories whose warmth `outfit_warmth` counts."""
 
 
 Pair = frozenset[ItemId]
@@ -154,14 +168,18 @@ def _pairs(item_ids: Sequence[ItemId]) -> Iterator[Pair]:
     return (frozenset(pair) for pair in itertools.combinations(item_ids, 2))
 
 
+def _rainy(weather: DailyWeather | None, settings: CurationSettings) -> bool:
+    return weather is not None and weather.precipitation_probability >= settings.rain_probability
+
+
 def _fit(items: Sequence[ClothingItem], ctx: CurationContext, settings: CurationSettings) -> float:
-    """How well the outfit suits the day: 0 at best, lower for each miss."""
+    """How well the outfit suits the day: 0 at best, lower for each miss. It reads of each
+    item only what `_fit_groups` groups by."""
     score = 0.0
     if ctx.weather is not None:
         miss = abs(outfit_warmth(items) - target_warmth(ctx.weather, settings))
         score -= settings.weather_weight * miss
-        rainy = ctx.weather.precipitation_probability >= settings.rain_probability
-        if rainy and not any(item.details.waterproof for item in items):
+        if _rainy(ctx.weather, settings) and not any(item.details.waterproof for item in items):
             score -= settings.rain_penalty
     dress_code = required_dress_code(ctx.appointments, settings)
     if dress_code is not None:
@@ -171,40 +189,190 @@ def _fit(items: Sequence[ClothingItem], ctx: CurationContext, settings: Curation
 
 
 @dataclass(frozen=True)
+class _Group:
+    """Available items of one category that the day's fit cannot tell apart, and the ones
+    among them that the outfits to draw from are built of."""
+
+    items: Sequence[ClothingItem]
+    shortlist: Sequence[ClothingItem]
+
+
+def _fit_groups(ctx: CurationContext, settings: CurationSettings) -> list[list[ClothingItem]]:
+    """The available items by what `_fit` reads of them on this day: the warmth when there
+    is weather, waterproofing when it rains and the dress code when the day has one."""
+    rainy = _rainy(ctx.weather, settings)
+    dress_code = required_dress_code(ctx.appointments, settings)
+    warming = ctx.weather is not None
+    groups: defaultdict[tuple[object, ...], list[ClothingItem]] = defaultdict(list)
+    for item in ctx.available:
+        key = (
+            item.category,
+            item.details.warmth if warming and item.category in _WARMING else None,
+            rainy and item.details.waterproof,
+            dress_code is None or dress_code in item.details.dress_codes,
+        )
+        groups[key].append(item)
+    return list(groups.values())
+
+
+def _shortlist(
+    items: Sequence[ClothingItem], taste: Taste, rng: random.Random
+) -> Sequence[ClothingItem]:
+    """The `MOST_WORN` items worn most and `ALSO_DRAWN` of the rest at random. No more
+    items than that stay whole, so a small wardrobe is searched in full."""
+    if len(items) <= MOST_WORN + ALSO_DRAWN:
+        return items
+    by_wear = sorted(items, key=lambda item: (-taste.item_points.get(item.id, 0), item.id))
+    return by_wear[:MOST_WORN] + rng.sample(by_wear[MOST_WORN:], ALSO_DRAWN)
+
+
+@dataclass(frozen=True)
 class RuleBasedCurator:
     """Satisfies the `OutfitCurator` port. The same context always gives the same outfits.
 
     It proposes only outfits that suit the day, within `fit_tolerance` of the best fit (at
     least three, if the wardrobe has them), leaving out those offered earlier that day. The
-    first three are drawn by taste; the rest follow, best score first."""
+    first three are drawn by taste; the rest follow, best score first. The outfits are
+    built of the groups' shortlists, plus the best scoring outfit of all if it is not
+    among them."""
 
     settings: CurationSettings = DEFAULT_SETTINGS
 
     def candidates(self, ctx: CurationContext) -> Iterator[tuple[ItemId, ...]]:
-        suitable = self._suitable(ctx)
         taste = Taste.learn(ctx.history, self.settings)
+        rng = random.Random(f"{ctx.day}/{len(ctx.offered)}")
+        groups = [
+            _Group(items, _shortlist(items, taste, rng))
+            for items in _fit_groups(ctx, self.settings)
+        ]
+        suitable, fitting = self._suitable(ctx, groups)
         scores = {outfit: taste.score(outfit) for outfit in suitable}
+        better = _best(fitting, taste, ctx.offered, max(scores.values(), default=0.0))
+        if better is not None:
+            suitable.append(better)
+            scores[better] = taste.score(better)
         ranked = sorted(suitable, key=lambda outfit: (-scores[outfit], outfit.item_ids))
-        drawn = _draw(ranked, scores, random.Random(f"{ctx.day}/{len(ctx.offered)}"))
+        drawn = _draw(ranked, scores, rng)
         rest = (outfit for outfit in ranked if outfit not in drawn)
         return (outfit.item_ids for outfit in itertools.chain(drawn, rest))
 
-    def _suitable(self, ctx: CurationContext) -> list[Outfit]:
-        fits = sorted(
+    def _suitable(
+        self, ctx: CurationContext, groups: list[_Group]
+    ) -> tuple[list[Outfit], list[tuple[_Group, ...]]]:
+        """The outfits built of the shortlists that suit the day, and the combinations of
+        groups within `fit_tolerance` of the best fit (none when the three best are taken
+        instead).
+
+        The fit is worked out once per combination of groups, through one item of each.
+        Outfits are built from the combinations best fit first, until the next one fits
+        worse than the outfits kept need."""
+        fitted = sorted(
             (
-                (_fit(items, ctx, self.settings), outfit)
-                for items in _combinations(ctx.available)
-                if (outfit := Outfit.compose(items)) not in ctx.offered
+                (_fit([group.items[0] for group in combination], ctx, self.settings), combination)
+                for combination in _combinations(groups)
             ),
-            key=lambda fit: (-fit[0], fit[1].item_ids),
+            key=lambda fit: -fit[0],
         )
+        fits: list[tuple[float, Outfit]] = []
+        for fit, combination in fitted:
+            if len(fits) >= OUTFITS_PER_ROUND and fit < min(
+                fits[0][0] - self.settings.fit_tolerance, fits[OUTFITS_PER_ROUND - 1][0]
+            ):
+                break
+            for items in itertools.product(*(group.shortlist for group in combination)):
+                if (outfit := Outfit.compose(items)) not in ctx.offered:
+                    fits.append((fit, outfit))
         if not fits:
-            return []
+            return [], []
+        fits.sort(key=lambda fit: (-fit[0], fit[1].item_ids))
         good_enough = fits[0][0] - self.settings.fit_tolerance
         within = [outfit for fit, outfit in fits if fit >= good_enough]
-        if len(within) >= OUTFITS_PER_ROUND:
-            return within
-        return [outfit for _, outfit in fits[:OUTFITS_PER_ROUND]]
+        if len(within) < OUTFITS_PER_ROUND:
+            return [outfit for _, outfit in fits[:OUTFITS_PER_ROUND]], []
+        return within, [combination for fit, combination in fitted if fit >= good_enough]
+
+
+@dataclass(frozen=True)
+class _Slot:
+    """A group's category, the most its items can add to a score, and its items each with
+    the most it can add, highest first."""
+
+    category: Category
+    most: float
+    items: Sequence[tuple[float, ClothingItem]]
+
+
+def _best(
+    combinations: Sequence[tuple[_Group, ...]],
+    taste: Taste,
+    offered: frozenset[Outfit],
+    floor: float,
+) -> Outfit | None:
+    """The outfit with the highest score above `floor` that the combinations make of all
+    their groups' items, leaving out those offered, if there is one.
+
+    It is searched for without building every outfit: the search fills one slot after
+    another and drops a branch once a bound on its score is no better than the best found.
+    The bound takes each chosen item's term with its factors so far, times the largest
+    factor it can still get from each open slot, plus the most each open slot can add."""
+    factors: defaultdict[ItemId, dict[ItemId, float]] = defaultdict(dict)
+    for pair, factor in taste.pair_factors.items():
+        first, second = pair
+        factors[first][second] = factors[second][first] = factor
+    category = {
+        item.id: item.category
+        for combination in combinations
+        for group in combination
+        for item in group.items
+    }
+    lift: defaultdict[tuple[ItemId, Category], float] = defaultdict(lambda: 1.0)
+    for item_id, known in factors.items():
+        for other, factor in known.items():
+            if other in category:
+                key = (item_id, category[other])
+                lift[key] = max(lift[key], factor)
+
+    def terms(chosen: Sequence[ClothingItem], open_slots: Iterable[Category]) -> float:
+        return sum(
+            taste.item_points.get(item.id, 0)
+            * math.prod(factors[item.id].get(other.id, 1.0) for other in chosen if other != item)
+            * math.prod(lift[item.id, slot] for slot in open_slots)
+            for item in chosen
+        )
+
+    best: Outfit | None = None
+    best_score = floor
+
+    def search(order: Sequence[_Slot], chosen: list[ClothingItem]) -> None:
+        nonlocal best, best_score
+        if len(chosen) == len(order):
+            outfit = Outfit.compose(chosen)
+            score = taste.score(outfit)
+            if score > best_score and outfit not in offered:
+                best, best_score = outfit, score
+            return
+        here, later = order[len(chosen)], order[len(chosen) + 1 :]
+        rest = sum(slot.most for slot in later)
+        held = terms(chosen, [here.category, *(slot.category for slot in later)])
+        for most, item in here.items:
+            if held + most + rest <= best_score:
+                break
+            if terms([*chosen, item], [slot.category for slot in later]) + rest > best_score:
+                search(order, [*chosen, item])
+
+    for combination in combinations:
+        categories = [group.items[0].category for group in combination]
+        order: list[_Slot] = []
+        for group in combination:
+            own = group.items[0].category
+            others = [category for category in categories if category is not own]
+            items = sorted(
+                ((terms([item], others), item) for item in group.items),
+                key=lambda bound: (-bound[0], bound[1].id),
+            )
+            order.append(_Slot(own, items[0][0], items))
+        search(sorted(order, key=lambda slot: -slot.most), [])
+    return best
 
 
 def _draw(ranked: list[Outfit], scores: Mapping[Outfit, float], rng: random.Random) -> list[Outfit]:
@@ -241,14 +409,16 @@ def _pick(pool: list[Outfit], scores: Mapping[Outfit, float], rng: random.Random
     return rng.choices(pool, weights)[0]
 
 
-def _combinations(available: Sequence[ClothingItem]) -> Iterator[tuple[ClothingItem, ...]]:
-    by_category: dict[Category, list[ClothingItem]] = {category: [] for category in Category}
-    for item in available:
-        by_category[item.category].append(item)
-    bases: list[tuple[ClothingItem, ...]] = [
+def _combinations(groups: Iterable[_Group]) -> Iterator[tuple[_Group, ...]]:
+    """Every wearable combination of groups: a top and a bottom or a one-piece, shoes, and
+    an outerwear or none."""
+    by_category: dict[Category, list[_Group]] = {category: [] for category in Category}
+    for group in groups:
+        by_category[group.items[0].category].append(group)
+    bases: list[tuple[_Group, ...]] = [
         *itertools.product(by_category[Category.TOP], by_category[Category.BOTTOM]),
         *((one_piece,) for one_piece in by_category[Category.ONE_PIECE]),
     ]
-    outers: list[tuple[ClothingItem, ...]] = [(), *((o,) for o in by_category[Category.OUTERWEAR])]
+    outers: list[tuple[_Group, ...]] = [(), *((o,) for o in by_category[Category.OUTERWEAR])]
     for base, shoes, outer in itertools.product(bases, by_category[Category.SHOES], outers):
         yield (*base, shoes, *outer)
