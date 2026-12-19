@@ -137,10 +137,17 @@ class Taste:
         return cls(points, factors)
 
     def score(self, outfit: Outfit) -> float:
-        """The sum of the items' points times the factor of every pair in the outfit."""
-        points = sum(self.item_points.get(item_id, 0) for item_id in outfit.item_ids)
-        factor = math.prod(self.pair_factors.get(pair, 1.0) for pair in _pairs(outfit.item_ids))
-        return points * factor
+        """Each item's points times the factors of its pairs with the other items, summed:
+        B = A1 x C12 x C13 + A2 x C12 x C23 + A3 x C13 x C23 for three items."""
+        return sum(
+            self.item_points.get(item_id, 0)
+            * math.prod(
+                self.pair_factors.get(frozenset((item_id, other)), 1.0)
+                for other in outfit.item_ids
+                if other != item_id
+            )
+            for item_id in outfit.item_ids
+        )
 
 
 def _pairs(item_ids: Sequence[ItemId]) -> Iterator[Pair]:

@@ -116,11 +116,24 @@ def test_an_item_earns_a_point_per_wear_and_pairs_worn_together_a_factor() -> No
 
     taste = Taste.learn(history, CurationSettings())
 
-    assert taste.score(Outfit(A)) == pytest.approx((2 + 3 + 2) * 1.3**3)
-    assert taste.score(Outfit(B)) == pytest.approx((1 + 3 + 1) * 0.1**3)
+    assert taste.score(Outfit(A)) == pytest.approx((2 + 3 + 2) * 1.3**2)
+    assert taste.score(Outfit(B)) == pytest.approx((1 + 3 + 1) * 0.1**2)
     tee_jeans_boots = ids("tee", "jeans", "boots")
-    assert taste.score(Outfit(tee_jeans_boots)) == pytest.approx((2 + 3 + 1) * 1.3 * 0.1)
+    tee, jeans, boots = 2 * 1.3 * 1.0, 3 * 1.3 * 0.1, 1 * 1.0 * 0.1
+    assert taste.score(Outfit(tee_jeans_boots)) == pytest.approx(tee + jeans + boots)
     assert taste.score(Outfit(C)) == 2
+
+
+def test_with_outerwear_each_item_is_scaled_by_its_three_pairs() -> None:
+    with_coat = ids("tee", "jeans", "sneakers", "coat")
+    history = [worn_day(1, with_coat, [A, B, C]), worn_day(2, A, [A, B, C])]
+
+    taste = Taste.learn(history, CurationSettings())
+
+    coat_pairs, base_pairs = 0.1, 1.3
+    base_item = 2 * base_pairs * base_pairs * coat_pairs
+    coat = 1 * coat_pairs**3
+    assert taste.score(Outfit(with_coat)) == pytest.approx(3 * base_item + coat)
 
 
 def test_pair_factors_fall_linearly_by_rank_between_the_settings() -> None:

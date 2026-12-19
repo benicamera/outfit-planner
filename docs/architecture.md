@@ -166,7 +166,7 @@ The curator keeps the outfits within `fit_tolerance` (1.5) of the best fit, or t
 Taste comes from every worn outfit in the history:
 - each item earns a point A per wear;
 - each pair of items worn together is counted. The pairs are ranked by their count (equal counts share a rank), and the rank sets a factor that falls linearly from `most_chosen_factor` (×1.3) for the most chosen to `least_chosen_factor` (×0.1) for the least chosen. A pair never worn together has no factor, which counts as ×1;
-- an outfit's score is B = A1 + A2 + A3 (+ A4 with outerwear) times the factor of every pair in it.
+- an outfit's score adds up each item's points times the factors of its pairs with the other items: B = A1 × C12 × C13 + A2 × C12 × C23 + A3 × C13 × C23. With outerwear, each of the four items is scaled by its three pairs.
 
 Three outfits are drawn from the suitable ones, ranked by B:
 - the first two at random, each as likely as its share of the total score (evenly when no outfit has a score yet);
