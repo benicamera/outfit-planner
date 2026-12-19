@@ -67,5 +67,6 @@
 <a href="{{ url_for('today') }}">Cancel</a>
 </div>
 </form>
+{% if asks_password %}<form method="post" action="{{ url_for('sign_out') }}"><button class="text-button">Sign out</button></form>{% endif %}
 </div>
 {% endblock %}
