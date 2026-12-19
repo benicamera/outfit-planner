@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}What you wore{% endblock %}
+{% block main %}
+<div class="page">
+<h1>What did you wear today?</h1>
+<p class="lead">Pick each item you wore. An outfit needs a top and a bottom, or a one-piece, and a pair of shoes.</p>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<form class="form" method="post" action="{{ url_for('record_wore') }}">
+{% for label, items, several in fields %}
+{% if several %}
+<fieldset>
+<legend>{{ label }}</legend>
+{% for item in items %}<label class="check"><input type="checkbox" name="item" value="{{ item.id }}"{% if item.id in selected %} checked{% endif %}>{{ item.details.name }}</label>
+{% endfor %}
+</fieldset>
+{% else %}
+<div class="field">
+<label for="worn-{{ loop.index }}">{{ label }}</label>
+<select id="worn-{{ loop.index }}" name="item">
+<option value="">None</option>
+{% for item in items %}<option value="{{ item.id }}"{% if item.id in selected %} selected{% endif %}>{{ item.details.name }}</option>
+{% endfor %}
+</select>
+</div>
+{% endif %}
+{% endfor %}
+<div class="actions">
+<button class="button">Save what I wore</button>
+<a href="{{ url_for('today') }}">Cancel</a>
+</div>
+</form>
+</div>
+{% endblock %}
