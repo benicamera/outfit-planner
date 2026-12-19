@@ -11,7 +11,7 @@ import functools
 import logging
 import re
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -33,16 +33,28 @@ from outfit_planner.adapters.inbound.web.format import (
     weather_sentence,
     weather_short,
 )
+from outfit_planner.adapters.inbound.web.settings_form import in_labels, raw_of, sections, values_of
 from outfit_planner.adapters.outbound.imaging.shrink import READABLE
 from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.day_view import DayView, ImageState
 from outfit_planner.application.ports import Image, ImageGenerationFailed
 from outfit_planner.application.wardrobe import WardrobeEntry, item_order
-from outfit_planner.bootstrap import App, build_app
+from outfit_planner.bootstrap import (
+    BFL_API_KEY,
+    CALENDAR_URL,
+    App,
+    Secret,
+    build_app,
+    check_calendar_url,
+    secret_state,
+    store_secret,
+)
+from outfit_planner.config import Settings, load_settings, parse_settings, save_settings
 from outfit_planner.domain.errors import (
     AlreadyWorn,
     DayNotFound,
     DomainError,
+    InvalidSettings,
     ItemNotFound,
     NotEnoughOutfits,
 )
@@ -77,6 +89,16 @@ REFUSALS: dict[type[DomainError], str] = {
     ItemNotFound: "An item you picked is not in your wardrobe.",
 }
 """Refusals whose domain message is not meant for the user; the rest are shown as they are."""
+SECRETS = [
+    ("bfl_api_key", "BFL API key", "Draws the outfit pictures.", BFL_API_KEY),
+    (
+        "calendar_url",
+        "Calendar feed URL",
+        "The private ICS link of your calendar. Anyone who has it can read the calendar.",
+        CALENDAR_URL,
+    ),
+]
+"""The secrets the settings page takes: form name, label, hint and where each is kept."""
 WORN_FIELDS = [
     (Category.TOP, "Top", False),
     (Category.BOTTOM, "Bottom", False),
@@ -130,6 +152,7 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
     with folder_lock(data_dir):
         app = build_app(data_dir)
     web = Flask(__name__)
+    settings_file = data_dir / "settings.json"
     web.secret_key = secrets.token_bytes(32)
     web.config["TRUSTED_HOSTS"] = trusted_hosts
     web.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD
@@ -289,6 +312,39 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
             flash(f"Marked {washed.details.name} as washed.")
         return redirect(_back_to_wardrobe())
 
+    @web.get("/settings")
+    @locked
+    def settings() -> str:
+        return _settings_form(data_dir, values_of(_current(settings_file)))
+
+    @web.post("/settings")
+    @locked
+    def save() -> Response | tuple[str, int]:
+        """Checks everything first, so a refused form changes nothing, then saves the settings
+        and the secrets that were typed or removed, and rebuilds the app on them."""
+        nonlocal app
+        changes: list[tuple[Secret, str | None]] = []
+        try:
+            saved = parse_settings(raw_of(request.form))
+            for name, _label, _hint, secret in SECRETS:
+                value = request.form.get(name, "").strip()
+                if value:
+                    if secret is CALENDAR_URL:
+                        check_calendar_url(value)
+                    changes.append((secret, value))
+                elif f"{name}.remove" in request.form:
+                    changes.append((secret, None))
+        except InvalidSettings as error:
+            return _settings_form(
+                data_dir, request.form, _refusal(InvalidSettings(in_labels(str(error))))
+            ), 400
+        save_settings(settings_file, saved)
+        for secret, value in changes:
+            store_secret(data_dir, secret, value)
+        app = build_app(data_dir)
+        flash("Saved your settings. Today's outfits keep the settings they were curated with.")
+        return redirect(url_for("settings"))
+
     @web.get("/images/status")
     @locked
     def image_states() -> dict[str, str]:
@@ -358,6 +414,24 @@ def _wore_form(app: App, selected: set[ItemId], error: str | None = None) -> str
         if (items := [item for item in active if item.category == category])
     ]
     return render_template("wore.html", page="today", fields=fields, selected=selected, error=error)
+
+
+def _current(settings_file: Path) -> Settings:
+    return load_settings(settings_file) if settings_file.exists() else Settings()
+
+
+def _settings_form(data_dir: Path, values: Mapping[str, str], error: str | None = None) -> str:
+    """The settings page. A secret is never shown, only where it comes from."""
+    return render_template(
+        "settings.html",
+        page="settings",
+        sections=sections(values),
+        secrets=[
+            (name, label, hint, secret_state(data_dir, secret), secret.variable)
+            for name, label, hint, secret in SECRETS
+        ],
+        error=error,
+    )
 
 
 def _filter(value: str) -> Filter:

@@ -15,6 +15,7 @@
 <nav aria-label="Main">
 <a href="{{ url_for('today') }}"{% if page == 'today' %} aria-current="page"{% endif %}>Today</a>
 <a href="{{ url_for('wardrobe') }}"{% if page == 'wardrobe' %} aria-current="page"{% endif %}>Wardrobe</a>
+<a href="{{ url_for('settings') }}"{% if page == 'settings' %} aria-current="page"{% endif %}>Settings</a>
 </nav>
 </header>
 {% with messages = get_flashed_messages() %}{% if messages %}

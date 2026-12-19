@@ -531,3 +531,18 @@ textarea { min-height: 88px; resize: vertical; }
   .items li:not(:last-child)::after { content: ", "; }
   .marker { min-height: 48px; font-size: 17px; }
 }
+
+/* Settings: password inputs look like text inputs, and the sections fold away. */
+
+input[type="password"] {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid #000000;
+  border-radius: 4px;
+  background: #FFFFFF;
+  font-size: 16px;
+}
+details { border-top: 1px solid #00000033; padding-top: 12px; }
+summary { font-weight: 700; min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+details > .form { padding-top: 8px; }
+.field > textarea { font-family: ui-monospace, monospace; font-size: 14px; }

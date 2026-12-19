@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% macro row(r) %}
+{% if r.kind == 'check' %}
+<label class="check"><input type="checkbox" name="{{ r.name }}"{% if r.value %} checked{% endif %}>{{ r.label }}</label>
+{% else %}
+<div class="field">
+<label for="{{ r.name }}">{{ r.label }}</label>
+{% if r.kind == 'number' %}<input id="{{ r.name }}" name="{{ r.name }}" type="number" step="any" inputmode="decimal" value="{{ r.value }}"{% if r.hint %} aria-describedby="{{ r.name }}-hint"{% endif %}>
+{% elif r.kind == 'select' %}<select id="{{ r.name }}" name="{{ r.name }}">{% for option in r.options %}<option value="{{ option }}"{% if r.value == option %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+{% elif r.kind == 'area' %}<textarea id="{{ r.name }}" name="{{ r.name }}" rows="10" spellcheck="false">{{ r.value }}</textarea>
+{% else %}<input id="{{ r.name }}" name="{{ r.name }}" type="text" value="{{ r.value }}"{% if r.hint %} aria-describedby="{{ r.name }}-hint"{% endif %}>{% endif %}
+{% if r.hint %}<small id="{{ r.name }}-hint">{{ r.hint }}</small>{% endif %}
+</div>
+{% endif %}
+{% endmacro %}
+{% block main %}
+<div class="page">
+<h1>Settings</h1>
+<p class="lead">They are saved in the settings file in your data folder, and the daily commands use them too. Today's outfits keep the settings they were curated with.</p>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<form class="form" method="post" action="{{ url_for('save') }}" autocomplete="off">
+<fieldset>
+<legend>Secrets</legend>
+{% for name, label, hint, state, variable in secrets %}
+<div class="field">
+<label for="{{ name }}">{{ label }}</label>
+<input id="{{ name }}" name="{{ name }}" type="password" autocomplete="off" aria-describedby="{{ name }}-hint">
+<small id="{{ name }}-hint">{{ hint }} Currently {{ state.value }}.
+{% if state.name == 'IN_ENVIRONMENT' %} The variable {{ variable }} wins over anything saved here.
+{% elif state.name == 'IN_FILE' %} Leave this empty to keep it.{% endif %}</small>
+{% if state.name == 'IN_FILE' %}<label class="check"><input type="checkbox" name="{{ name }}.remove">Remove the saved value</label>{% endif %}
+</div>
+{% endfor %}
+</fieldset>
+<fieldset>
+<legend>Where you are</legend>
+<small>The weather is forecast for this place, and today is its date. Leave all three empty for no forecast.</small>
+{% for r in sections.location %}{{ row(r) }}{% endfor %}
+</fieldset>
+<details>
+<summary>Curation</summary>
+<div class="form">
+{% for r in sections.curation %}{{ row(r) }}{% endfor %}
+<fieldset>
+<legend>Words that tell an appointment's dress code</legend>
+<small>Separate them with commas. An appointment with one of them in its title asks for that dress code; where several match, the strictest wins.</small>
+{% for r in sections.keywords %}{{ row(r) }}{% endfor %}
+</fieldset>
+</div>
+</details>
+<details>
+<summary>Pictures</summary>
+<div class="form">
+{% for r in sections.imaging %}{{ row(r) }}{% endfor %}
+<fieldset>
+<legend>Scenes</legend>
+<small>Where each picture is set, by the day's strictest dress code.</small>
+{% for r in sections.scenes %}{{ row(r) }}{% endfor %}
+</fieldset>
+{{ row(sections.prompt) }}
+<small>Placeholders, in braces: {% for name, meaning in sections.placeholders.items() %}<code>{{ '{' ~ name ~ '}' }}</code> {{ meaning }}{% if not loop.last %}; {% endif %}{% endfor %}. <code>{items}</code> is required.</small>
+</div>
+</details>
+<div class="actions">
+<button class="button">Save settings</button>
+<a href="{{ url_for('today') }}">Cancel</a>
+</div>
+</form>
+</div>
+{% endblock %}

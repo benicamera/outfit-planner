@@ -1,0 +1,156 @@
+import stat
+from pathlib import Path
+
+import pytest
+from flask.testing import FlaskClient
+from werkzeug.test import TestResponse
+
+from outfit_planner.adapters.inbound.web.app import create_app
+from outfit_planner.adapters.inbound.web.settings_form import raw_of, values_of
+from outfit_planner.config import Location, Settings, load_settings, parse_settings
+from outfit_planner.domain.curation import CurationSettings
+from outfit_planner.domain.wardrobe import DressCode
+
+SAME_SITE = {"Origin": "http://localhost"}
+FEED = "https://calendar.example/private-3f9a1c/basic.ics"
+KEY = "bfl-secret-key-123"
+
+
+@pytest.fixture
+def data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.delenv("BFL_API_KEY", raising=False)
+    monkeypatch.delenv("OUTFIT_PLANNER_CALENDAR_URL", raising=False)
+    return tmp_path / "data"
+
+
+@pytest.fixture
+def client(data: Path) -> FlaskClient:
+    return create_app(data).test_client()
+
+
+def _page(client: FlaskClient) -> str:
+    response = client.get("/settings")
+    assert response.status_code == 200
+    return response.get_data(as_text=True)
+
+
+def _save(client: FlaskClient, **fields: str) -> TestResponse:
+    """The form as the page sends it: its values, with those given in place of them."""
+    form = values_of(Settings())
+    form.update({name.replace("__", "."): value for name, value in fields.items()})
+    return client.post("/settings", data=form, headers=SAME_SITE)
+
+
+def test_the_form_reads_back_the_settings_it_shows() -> None:
+    custom = Settings(
+        curation=CurationSettings(
+            rain_penalty=5.0,
+            dress_code_keywords={DressCode.FORMAL: ("gala",)},
+        ),
+        location=Location(52.52, 13.41, "Europe/Berlin"),
+    )
+
+    for settings in (Settings(), custom):
+        assert parse_settings(raw_of(values_of(settings))) == settings
+
+
+def test_saving_stores_the_settings_and_the_page_shows_them(
+    client: FlaskClient, data: Path
+) -> None:
+    response = _save(
+        client,
+        location__latitude="52.52",
+        location__longitude="13.41",
+        location__timezone="Europe/Berlin",
+        curation__rain_probability="30",
+        imaging__prompt_upsampling="on",
+    )
+
+    assert response.status_code == 302
+    saved = load_settings(data / "settings.json")
+    assert saved.location == Location(52.52, 13.41, "Europe/Berlin")
+    assert saved.curation.rain_probability == 30
+    assert saved.imaging.prompt_upsampling
+    page = _page(client)
+    assert 'value="Europe/Berlin"' in page
+    assert 'value="30"' in page
+
+
+def test_a_refused_form_saves_nothing_and_keeps_what_was_typed(
+    client: FlaskClient, data: Path
+) -> None:
+    response = _save(client, curation__rain_probability="150", location__timezone="Mars/Base")
+
+    assert response.status_code == 400
+    page = response.get_data(as_text=True)
+    assert 'value="150"' in page
+    assert not (data / "settings.json").exists()
+
+
+def test_a_secret_is_saved_for_the_user_only_and_never_shown(
+    client: FlaskClient, data: Path
+) -> None:
+    response = _save(client, bfl_api_key=KEY, calendar_url=FEED)
+
+    assert response.status_code == 302
+    assert (data / "bfl_api_key").read_text().strip() == KEY
+    assert (data / "calendar_url").read_text().strip() == FEED
+    assert stat.S_IMODE((data / "bfl_api_key").stat().st_mode) == 0o600
+    page = _page(client)
+    assert KEY not in page
+    assert "private-3f9a1c" not in page
+    assert page.count("saved in the data folder") == 2
+
+
+def test_an_empty_secret_keeps_the_saved_one_and_remove_deletes_it(
+    client: FlaskClient, data: Path
+) -> None:
+    _save(client, bfl_api_key=KEY)
+
+    _save(client, bfl_api_key="")
+    assert (data / "bfl_api_key").read_text().strip() == KEY
+
+    _save(client, **{"bfl_api_key__remove": "on"})
+    assert not (data / "bfl_api_key").exists()
+
+
+def test_a_calendar_url_that_would_stop_the_app_is_refused_without_naming_it(
+    client: FlaskClient, data: Path
+) -> None:
+    bad = "ftp://calendar.example/private-3f9a1c"
+
+    response = _save(client, calendar_url=bad, curation__rain_probability="30")
+
+    assert response.status_code == 400
+    assert "private-3f9a1c" not in response.get_data(as_text=True)
+    assert not (data / "calendar_url").exists()
+    assert not (data / "settings.json").exists()
+    assert client.get("/wardrobe").status_code == 200
+
+
+def test_the_environment_wins_over_a_saved_secret_and_the_page_says_so(
+    client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BFL_API_KEY", KEY)
+
+    page = _page(client)
+
+    assert "set by the environment" in page
+    assert KEY not in page
+
+
+def test_a_form_from_another_site_is_refused(client: FlaskClient, data: Path) -> None:
+    form = values_of(Settings()) | {"bfl_api_key": KEY}
+
+    response = client.post("/settings", data=form, headers={"Origin": "http://evil.example"})
+
+    assert response.status_code == 403
+    assert not (data / "bfl_api_key").exists()
+
+
+def test_saved_keywords_put_the_strictest_dress_code_first(client: FlaskClient, data: Path) -> None:
+    _save(client, keywords__sport="run", keywords__formal="gala")
+
+    codes = list(load_settings(data / "settings.json").curation.dress_code_keywords)
+
+    assert codes.index(DressCode.FORMAL) < codes.index(DressCode.SPORT)

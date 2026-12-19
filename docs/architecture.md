@@ -223,7 +223,7 @@ src/outfit_planner/
   adapters/
     inbound/
       cli/           the `outfit-planner` command: today, reroll, choose, wore, weather, items, add, retire, wash, me, render, collect, images, schedule (schedule.py prints the OS scheduler entries)
-      web/           the Flask app (app.py; `outfit-planner serve`): Today (wear, re-roll, earlier rounds, record another outfit), Wardrobe (filter, add with a photo upload, wash, retire), images and photos by key, and the image states for the page's polling; Jinja templates, static CSS and JS, the self-hosted Archivo font
+      web/           the Flask app (app.py; `outfit-planner serve`): Today (wear, re-roll, earlier rounds, record another outfit), Wardrobe (filter, add with a photo upload, wash, retire), Settings (the settings file and the secrets; `settings_form.py` maps the form to the raw settings object that `parse_settings` validates, secrets are write-only), images and photos by key, and the image states for the page's polling; Jinja templates, static CSS and JS, the self-hosted Archivo font
     outbound/
       persistence/   WardrobeRepository, SuggestionRepository, RenderJobs as JSON files (wardrobe.json, days/YYYY-MM-DD.json, renders.json)
       weather/       Open-Meteo WeatherProvider; NoWeather when no location is set
