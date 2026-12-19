@@ -19,7 +19,7 @@ from outfit_planner.adapters.inbound.cli.format import (
 from outfit_planner.adapters.inbound.cli.schedule import schedule_entries
 from outfit_planner.adapters.outbound.imaging.shrink import READABLE
 from outfit_planner.adapters.outbound.persistence.json_files import CorruptStore
-from outfit_planner.adapters.outbound.storage.files import folder_lock
+from outfit_planner.adapters.outbound.storage.files import FolderBusy, folder_lock
 from outfit_planner.application.ports import Image, SourceUnavailable, WardrobeRepository
 from outfit_planner.application.wardrobe import item_order
 from outfit_planner.bootstrap import App, build_app
@@ -55,7 +55,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except DayNotFound as error:
         print(f"error: {error} has no outfits yet, run `today` first", file=sys.stderr)
         return 1
-    except (CliError, DomainError, CorruptStore) as error:
+    except (CliError, DomainError, CorruptStore, FolderBusy) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     except OSError as error:
