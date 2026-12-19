@@ -2,7 +2,7 @@
 
 A web app that suggests what to wear. Every day it curates three outfits for you from your own clothing collection, and shows each one as an AI-generated image.
 
-> **Status:** early development. You can use the app from a terminal. There is no web UI yet, and outfit images are not rendered yet.
+> **Status:** early development. You can use the app from a terminal or from a web page on your own machine. Outfit images are drawn with FLUX.2 [pro] once you give the app a BFL API key. Appointments are not read yet.
 
 ## How it works
 
@@ -25,8 +25,8 @@ The app follows **hexagonal architecture** (ports and adapters): the domain and 
 - Command line: argparse
 - Storage: JSON files in a data folder
 - Weather: [Open-Meteo](https://open-meteo.com)
-- Tooling: uv, pytest, ruff, pyright
-- Web framework: _to be decided_
+- Web UI: Flask with Jinja templates
+- Tooling: uv, pytest, Playwright (browser tests), ruff, pyright
 
 ## Getting started
 
@@ -51,6 +51,14 @@ uv run outfit-planner choose 2
 ```
 
 `today` curates the day once and shows the same three outfits after that. `reroll` offers three new outfits until you choose one. `wore ITEM...` records an outfit that was not suggested. Name an item by its id or by a prefix that only it has, as `items` shows. Run `uv run outfit-planner --help` to see every command.
+
+To use the app in a browser, start the web UI and open http://127.0.0.1:8000:
+
+```bash
+uv run outfit-planner serve
+```
+
+It runs until you stop it (Ctrl+C) and answers only on this machine. `--host` and `--port` change that; the app has no login, so bind it to another address only on a network you trust.
 
 To get the weather, put your location in `settings.json` in the data folder:
 

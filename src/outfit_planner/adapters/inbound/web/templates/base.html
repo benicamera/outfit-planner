@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{% endblock %} · Outfit planner</title>
+<link rel="preload" href="{{ url_for('static', filename='archivo-latin-wdth-normal.woff2') }}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+<link rel="icon" href="data:,">
+</head>
+<body{% block body %}{% endblock %}>
+<header class="site">
+<span class="wordmark">Outfit planner</span>
+<nav aria-label="Main">
+<a href="{{ url_for('today') }}"{% if page == 'today' %} aria-current="page"{% endif %}>Today</a>
+</nav>
+</header>
+{% with messages = get_flashed_messages() %}{% if messages %}
+<div class="notices" role="status">{% for message in messages %}<p>{{ message }}</p>{% endfor %}</div>
+{% endif %}{% endwith %}
+<main>
+{% block main %}{% endblock %}
+</main>
+</body>
+</html>

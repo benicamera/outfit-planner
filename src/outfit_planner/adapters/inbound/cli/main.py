@@ -45,6 +45,9 @@ Command = Callable[[App, argparse.Namespace], str]
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
+        if args.serve:
+            _serve(args)
+            return 0
         with folder_lock(args.data_dir):
             text = args.run(build_app(args.data_dir), args)
         if text:
@@ -156,6 +159,14 @@ def _schedule(app: App, args: argparse.Namespace) -> str:
     return schedule_entries(args.data_dir, args.at, args.every, sys.platform)
 
 
+def _serve(args: argparse.Namespace) -> None:
+    """Runs the web UI until interrupted. It locks the data folder per request, not for its
+    lifetime, and Flask is imported only here, so the scheduled commands start quickly."""
+    from outfit_planner.adapters.inbound.web.app import serve
+
+    serve(args.data_dir, args.host, args.port)
+
+
 def _me(app: App, args: argparse.Namespace) -> str:
     app.set_user_photo(_photo(args.photo))
     return "outfit images will show you wearing each outfit"
@@ -246,6 +257,7 @@ def _parser() -> argparse.ArgumentParser:
         default=Path(home),
         help="the folder of your data (default: $OUTFIT_PLANNER_HOME or ~/.outfit-planner)",
     )
+    parser.set_defaults(serve=False)
     dated = argparse.ArgumentParser(add_help=False)
     dated.add_argument("--date", help="a day such as 2026-12-17 (default: today)")
     commands = parser.add_subparsers(required=True, metavar="COMMAND")
@@ -307,4 +319,13 @@ def _parser() -> argparse.ArgumentParser:
     )
     me = command("me", _me, "set a photo of you, which outfit images show wearing the outfit")
     me.add_argument("photo", type=Path, help="an image file of you, ideally full-body")
+    about = "serve the web UI on this machine until stopped with Ctrl+C"
+    serve = commands.add_parser("serve", help=about, description=about)
+    serve.set_defaults(serve=True)
+    serve.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="the address to listen on (default: 127.0.0.1, this machine only)",
+    )
+    serve.add_argument("--port", type=int, default=8000, help="the port (default: 8000)")
     return parser

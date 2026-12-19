@@ -18,15 +18,15 @@ Stack decisions so far:
 
 | Concern | Choice |
 | --- | --- |
-| Tooling | uv (Python, dependencies, lockfile), pytest, ruff (lint + format), pyright |
+| Tooling | uv (Python, dependencies, lockfile), pytest, ruff (lint + format), pyright, Playwright (browser tests of the web UI) |
 | Weather | Open-Meteo (no API key) |
 | Appointments | a private ICS feed URL (works for Google, Outlook, iCloud) |
 | Outfit images | Black Forest Labs API, FLUX.2 [pro], with the item photos as reference images, shrunk with OpenCV (`opencv-python-headless`) |
-| UI | CLI (argparse); the web framework is still undecided |
+| UI | CLI (argparse) and a web UI: Flask with Jinja templates, server-rendered, started on demand by `outfit-planner serve` (decided 2026-12-18) |
 | Background work | the OS scheduler (cron, Windows Task Scheduler) runs short CLI commands; no daemon, because the app will most likely run on low-end hardware |
 | Database | JSON files in a data folder (`wardrobe.json`, `days/`, `photos/`, `user/`, `images/`, `renders.json`), chosen for the CLI |
 
-The domain and application layers are tested with the in-memory fakes in `tests/fakes.py`. The adapters so far are the CLI, file storage (JSON files and photos), the Open-Meteo weather, the system clock and the BFL FLUX.2 [pro] image generator (`adapters/outbound/imaging/bfl_flux.py`, tested against a local fake of the API in `tests/adapters/fake_bfl.py`). Its settings are the `imaging` section of `settings.json`; the BFL API key is a secret and stays out of it. The image generator is wired into the composition root: its port never waits (`start` returns a job token, `check` asks once), `RenderDayImages` starts the day's renders and `CollectImages` stores the finished ones. The OS scheduler runs `outfit-planner render` daily and `outfit-planner collect` every few minutes (`outfit-planner schedule` prints the entries). Do not add a long-running process, a background thread that waits on renders, or a blocking poll: the app targets low-end hardware (see the decision in `docs/architecture.md`). The API key comes from `BFL_API_KEY` or the file `bfl_api_key` in the data folder. The calendar adapter does not exist yet. Do not assume the web framework: ask, or record the decision here once it is made.
+The domain and application layers are tested with the in-memory fakes in `tests/fakes.py`. The adapters so far are the CLI, the web UI (`adapters/inbound/web/`), file storage (JSON files and photos), the Open-Meteo weather, the system clock and the BFL FLUX.2 [pro] image generator (`adapters/outbound/imaging/bfl_flux.py`, tested against a local fake of the API in `tests/adapters/fake_bfl.py`). Its settings are the `imaging` section of `settings.json`; the BFL API key is a secret and stays out of it. The image generator is wired into the composition root: its port never waits (`start` returns a job token, `check` asks once), `RenderDayImages` starts the day's renders and `CollectImages` stores the finished ones. The OS scheduler runs `outfit-planner render` daily and `outfit-planner collect` every few minutes (`outfit-planner schedule` prints the entries). Do not add a long-running process, a background thread that waits on renders, or a blocking poll: the app targets low-end hardware (see the decision in `docs/architecture.md`). The API key comes from `BFL_API_KEY` or the file `bfl_api_key` in the data folder. The calendar adapter does not exist yet. The web UI is Flask with Jinja templates (decided 2026-12-18, see `docs/architecture.md`): `outfit-planner serve` runs it in the foreground, bound to 127.0.0.1 by default and without a login, because the app is single-user. Every request that calls use cases holds the data folder's lock, as the CLI does. Pages are server-rendered and use no JavaScript yet. Do not add a build step, a single-page app or assets from a CDN; the Archivo font is self-hosted.
 
 ## Architecture: hexagonal (ports and adapters)
 
@@ -60,7 +60,7 @@ Curation (choosing three outfits from the wardrobe given history, weather, and a
 
 Past outfits are not a separate store: each day's `DailySuggestion` records every round of three offered outfits (the user can re-roll until something is worn; rejected rounds are kept as a taste signal), the weather and appointments they were curated for, and what the user wore (a suggestion or any other outfit from the wardrobe). History is the past suggestions. The domain enforces the rules for a valid day (three distinct, complete outfits from active wardrobe items); a curator only proposes ranked candidates. Every clothing item has a required photo, which the image generator gets as a reference image. Images are keyed by the outfit's content, so an outfit seen again reuses its image.
 
-The CLI (run by the OS scheduler for background work) and later the web UI/API are inbound adapters that call use cases such as `CurateDay`, `RenderDayImages`, `CollectImages` and `ChooseOutfit`. The full design (types, port signatures, use cases, invariants, open questions) is in `docs/architecture.md`; change it there when the design changes. Keep provider-specific details (API clients, prompt formats for the image model, response schemas) inside the adapters.
+The CLI (run by the OS scheduler for background work) and the web UI are inbound adapters that call use cases such as `CurateDay`, `RenderDayImages`, `CollectImages`, `ChooseOutfit` and `GetDayView`. The full design (types, port signatures, use cases, invariants, open questions) is in `docs/architecture.md`; change it there when the design changes. Keep provider-specific details (API clients, prompt formats for the image model, response schemas) inside the adapters.
 
 ### Package layout
 
@@ -69,12 +69,13 @@ src/outfit_planner/
   domain/          entities, value objects, rule-based curator (stdlib only)
   application/     ports.py (typing.Protocol) and one module per use case
   adapters/
-    inbound/       cli/ (with schedule.py: the OS scheduler entries), later web/
+    inbound/       cli/ (with schedule.py: the OS scheduler entries), web/ (Flask app, Jinja templates,
+                   static CSS and the font)
     outbound/      persistence/, storage/, weather/, calendar/, imaging/, clock.py, later curation/
   config.py        settings file (JSON) parsed into domain settings and adapter settings
                    (`BflSettings`); it sits beside the composition root, so it may import adapters
   bootstrap.py     composition root
-tests/             fakes.py (in-memory ports), domain/, application/, adapters/
+tests/             fakes.py (in-memory ports), domain/, application/, adapters/, ui/ (browser tests)
 ```
 
 ## Commands
@@ -84,6 +85,7 @@ The project is a uv project. Update this section if the commands change.
 - Install dependencies: `uv sync`
 - Run all tests: `uv run pytest`
 - Run a single test: `uv run pytest tests/path/test_file.py::test_name`
+- Run only the browser tests of the web UI: `uv run pytest -m ui`; leave them out with `uv run pytest -m "not ui"`. They live in `tests/ui/`, start `outfit-planner serve` on a temporary data folder and drive it with Playwright's Chromium (`uv run playwright install chromium`), or with the one at `/opt/pw-browsers/chromium`. With neither, they skip.
 - Lint / format: `uv run ruff check .` and `uv run ruff format .`
 - Type check: `uv run pyright`
 - Run the app: `uv run outfit-planner --help`

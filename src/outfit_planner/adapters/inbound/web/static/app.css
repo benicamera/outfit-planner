@@ -1,0 +1,337 @@
+/* Black and white UI; outfit images and item photos keep their colour. */
+
+@font-face {
+  font-family: "Archivo";
+  src: url("archivo-latin-wdth-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-style: normal;
+  font-display: swap;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: #FFFFFF;
+  color: #000000;
+  font-family: "Archivo", system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+}
+h1, h2, p, ul { margin: 0; }
+a { color: #000000; text-underline-offset: 4px; }
+a:hover { color: #555555; }
+:focus-visible { outline: 2px solid #000000; outline-offset: 3px; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; }
+img { display: block; }
+
+.site {
+  max-width: 1184px;
+  margin: 0 auto;
+  padding: 20px 48px 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 32px;
+}
+.wordmark { font-stretch: 125%; font-weight: 800; font-size: 18px; }
+.site nav { display: flex; gap: 8px; }
+.site nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  font-weight: 500;
+  text-decoration: none;
+  border-bottom: 3px solid transparent;
+}
+.site nav a[aria-current="page"] { font-weight: 700; border-bottom-color: #000000; }
+
+main { max-width: 1184px; margin: 0 auto; padding: 28px 48px 48px; }
+
+.notices {
+  max-width: 1184px;
+  margin: 16px auto 0;
+  padding: 0 48px;
+}
+.notices p { padding: 12px 16px; border: 1px solid #000000; border-radius: 4px; font-weight: 600; }
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 20px;
+  background: #000000;
+  color: #FFFFFF;
+  border: 2px solid #000000;
+  border-radius: 4px;
+  font-size: 16px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.button:hover { background: #333333; color: #FFFFFF; }
+
+.empty { max-width: 40rem; display: flex; flex-direction: column; gap: 16px; padding-top: 20px; }
+.empty h1 { font-stretch: 125%; font-weight: 800; font-size: 36px; line-height: 1.08; }
+.empty p { font-size: 18px; }
+
+.dot { width: 10px; height: 10px; border-radius: 50%; background: #000000; flex: none; }
+
+/* Today. On a wide screen: the day and the shown outfit's items on the left, its picture in
+   the middle, the three outfits to pick from on the right. Only the shown section is laid
+   out; its parts take the grid's areas. */
+
+.today {
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) minmax(0, 570px) auto;
+  grid-template-rows: auto auto 1fr;
+  grid-template-areas:
+    "day art picker"
+    "info art picker"
+    "more art picker";
+  column-gap: 40px;
+  row-gap: 28px;
+  align-items: start;
+}
+.day { grid-area: day; display: flex; flex-direction: column; gap: 10px; }
+.day h1 {
+  font-stretch: 125%;
+  font-weight: 800;
+  font-size: 36px;
+  line-height: 1.08;
+  letter-spacing: -0.01em;
+}
+.weather { font-size: 18px; }
+.agenda { font-size: 15px; color: #555555; }
+
+.feed { display: contents; }
+.outfit { display: none; }
+.outfit[data-shown] { display: contents; }
+.overlay, .side { display: none; }
+
+.art {
+  grid-area: art;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  border-radius: 4px;
+  background: #EBEBEB;
+}
+.picture { width: 100%; height: 100%; object-fit: cover; }
+.placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  padding: 24px;
+  background: #DCDCDC;
+  text-align: center;
+}
+.photos { display: grid; grid-template-columns: repeat(2, 96px); gap: 14px; }
+.photos img {
+  width: 96px;
+  height: 96px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid #00000033;
+  background: #FFFFFF;
+}
+.placeholder p { font-size: 17px; color: #555555; max-width: 24ch; }
+
+.info { grid-area: info; display: flex; flex-direction: column; gap: 14px; }
+.info h2 { font-size: 17px; font-weight: 700; }
+.items {
+  list-style: none;
+  padding: 0 0 14px;
+  font-size: 18px;
+  line-height: 1.55;
+  border-bottom: 1px solid #00000033;
+}
+.items.worn { border-bottom: 3px solid #000000; }
+.elsewhere { font-size: 15px; color: #555555; }
+.marker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  font-weight: 700;
+  font-size: 18px;
+}
+
+.picker {
+  grid-area: picker;
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.round {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: #F5F5F5;
+  border: 1px solid #00000033;
+  color: #000000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+a.round:hover, button.round:hover:not(:disabled) { border-color: #000000; color: #000000; }
+.round.off { opacity: 0.4; }
+.thumb {
+  position: relative;
+  display: block;
+  width: 84px;
+  height: 112px;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid #00000033;
+  background: #EBEBEB;
+}
+.thumb[aria-current="true"] { border: 3px solid #000000; }
+.thumb .art { border-radius: 0; height: 100%; aspect-ratio: auto; }
+.thumb .placeholder { gap: 0; padding: 0; }
+.thumb .photos { grid-template-columns: repeat(2, 26px); gap: 4px; }
+.thumb .photos img { width: 26px; height: 26px; border-radius: 3px; }
+.thumb .dot { position: absolute; top: 6px; right: 6px; }
+
+/* Phone: a vertical feed, one outfit per screen, the picture filling it. */
+
+@media (max-width: 899px) {
+  .site { padding: 12px 16px 0; }
+  main { padding: 20px 16px 40px; }
+  .notices { padding: 0 16px; }
+
+  .feed-page .site { display: none; }
+  .feed-page main { padding: 0; max-width: none; }
+  .feed-page .notices {
+    position: fixed;
+    top: 64px;
+    left: 16px;
+    right: 16px;
+    z-index: 2;
+    padding: 0;
+    margin: 0;
+  }
+  .feed-page .notices p { background: #FFFFFF; }
+
+  .today { display: block; }
+  .day {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .picker { display: none; }
+
+  .feed {
+    display: block;
+    height: 100vh;
+    height: 100dvh;
+    overflow-y: auto;
+    scroll-snap-type: y mandatory;
+    scrollbar-width: none;
+    background: #EBEBEB;
+  }
+  .feed::-webkit-scrollbar { display: none; }
+  .outfit, .outfit[data-shown] {
+    display: block;
+    position: relative;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+    background: #EBEBEB;
+  }
+  .outfit::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 66%;
+    bottom: 0;
+    background: #DCDCDC;
+  }
+
+  .overlay {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    position: absolute;
+    top: 12px;
+    left: 16px;
+    right: 16px;
+    z-index: 1;
+  }
+  .progress { display: flex; gap: 6px; }
+  .progress span { flex: 1; height: 3px; border-radius: 2px; background: #00000033; }
+  .progress .on { background: #000000; }
+  .overlay-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .overlay-row p { font-size: 15px; }
+  .overlay-row .short-date {
+    font-stretch: 125%;
+    font-weight: 800;
+    font-size: 22px;
+    line-height: 1.15;
+  }
+  .overlay-row a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 4px;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  .outfit > .art {
+    position: absolute;
+    top: 90px;
+    bottom: 210px;
+    left: 0;
+    right: 0;
+    width: auto;
+    aspect-ratio: auto;
+    border-radius: 0;
+    background: transparent;
+  }
+  .outfit > .art .picture { object-fit: contain; object-position: center bottom; }
+  .outfit > .art .placeholder { background: transparent; gap: 20px; }
+  .outfit > .art .photos { grid-template-columns: repeat(2, 76px); gap: 12px; }
+  .outfit > .art .photos img { width: 76px; height: 76px; }
+  .outfit > .art .placeholder p { font-size: 16px; max-width: 22ch; }
+
+  .info {
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    bottom: 20px;
+    gap: 12px;
+    z-index: 1;
+  }
+  .info h2 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .items { font-size: 17px; line-height: 1.35; padding-bottom: 12px; max-width: 30ch; }
+  .items li { display: inline; }
+  .items li:not(:last-child)::after { content: ", "; }
+  .marker { min-height: 48px; font-size: 17px; }
+}
