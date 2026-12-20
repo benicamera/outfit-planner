@@ -20,6 +20,7 @@ from werkzeug.test import TestResponse
 
 from outfit_planner.adapters.inbound.web.app import create_app
 from outfit_planner.adapters.inbound.web.format import long_date, short_date
+from outfit_planner.adapters.outbound.storage import files
 from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.ports import Image
 from outfit_planner.bootstrap import build_app
@@ -446,6 +447,58 @@ def test_a_choice_waits_until_no_command_holds_the_folder(
     assert stored_meanwhile is None
     assert answered.is_set()
     assert _worn(data) == sorted(_outfits(data)[0])
+
+
+def test_a_page_says_busy_while_a_command_holds_the_folder_too_long(
+    client: FlaskClient, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(files, "LOCK_TIMEOUT_S", 0.2)
+
+    with folder_lock(data):
+        response = client.get("/wardrobe?type=shoes")
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "5"
+    assert "Busy for a moment" in text(response.get_data(as_text=True))
+    assert 'href="/wardrobe?type=shoes"' in response.get_data(as_text=True)
+
+
+def test_a_damaged_day_file_of_today_is_curated_again(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    (data / "days").mkdir()
+    (data / "days" / f"{date.today().isoformat()}.json").write_text('{"rounds": [', "utf-8")
+
+    page = text(_page(client))
+
+    outfits = _outfits(data)
+    assert len(outfits) == 3
+    for number, names in enumerate(outfits, start=1):
+        assert f"Outfit {number} of 3 {' '.join(names)}" in page
+
+
+def test_a_damaged_wardrobe_file_is_named_on_a_friendly_error_page(
+    client: FlaskClient, data: Path
+) -> None:
+    (data / "wardrobe.json").write_text("not json", encoding="utf-8")
+
+    response = client.get("/")
+
+    assert response.status_code == 500
+    page = text(response.get_data(as_text=True))
+    assert "Something went wrong" in page
+    assert "wardrobe.json" in page
+
+
+def test_an_unexpected_error_shows_a_friendly_page(client: FlaskClient, data: Path) -> None:
+    (data / "photos").write_text("not a folder", encoding="utf-8")
+
+    response = _post(client, "/wardrobe/add", _add_form())
+
+    assert response.status_code == 500
+    page = text(response.get_data(as_text=True))
+    assert "Something went wrong" in page
+    assert "outfit-planner serve shows what happened" in page
 
 
 def test_the_status_of_the_pictures_follows_their_renders(
