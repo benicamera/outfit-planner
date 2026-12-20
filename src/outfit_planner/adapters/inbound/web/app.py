@@ -19,7 +19,17 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
+from flask import (
+    Flask,
+    abort,
+    flash,
+    get_flashed_messages,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
 from werkzeug import Response
 from werkzeug.datastructures import FileStorage, MultiDict
 from werkzeug.exceptions import InternalServerError
@@ -62,6 +72,7 @@ from outfit_planner.domain.errors import (
     InvalidSettings,
     ItemNotFound,
     NotEnoughOutfits,
+    NothingToUndo,
 )
 from outfit_planner.domain.outfit import OutfitKey
 from outfit_planner.domain.wardrobe import (
@@ -100,7 +111,8 @@ ITEM_ID = re.compile(r"[0-9a-f]{32}")
 MAX_UPLOAD = 32 * 1024 * 1024
 IMMUTABLE = "public, max-age=31536000, immutable"
 REFUSALS: dict[type[DomainError], str] = {
-    AlreadyWorn: "You have worn an outfit today, so there are no new ones to show.",
+    AlreadyWorn: "You have worn an outfit today, so today's outfits stay as they are.",
+    NothingToUndo: "There is nothing to undo.",
     NotEnoughOutfits: "Your wardrobe has no three new outfits left for today.",
     DayNotFound: "Today's outfits are not ready yet. Open Today first.",
     ItemNotFound: "An item you picked is not in your wardrobe.",
@@ -130,6 +142,19 @@ several items."""
 
 class FormError(Exception):
     """A form field that names nothing usable."""
+
+
+PLAIN = "message"
+"""The flash category of a notice that cannot be undone: Flask's default."""
+
+
+@dataclass(frozen=True)
+class Notice:
+    """A message the next page shows once and, when what it reports can be undone, the
+    address of the form that undoes it."""
+
+    text: str
+    undo: str | None = None
 
 
 @dataclass(frozen=True)
@@ -205,6 +230,7 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
             "ImageState": ImageState,
             "renders_images": app.renders_images,
             "asks_password": bool(password),
+            "notices": _notices,
         }
 
     @web.before_request
@@ -284,7 +310,24 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
             app.choose_outfit(app.clock.today(), number - 1)
         except DomainError as error:
             flash(_refusal(error))
-        return redirect(url_for("today", outfit=number, _anchor=f"outfit-{number}"))
+        else:
+            _undoable(
+                f"You are wearing outfit {number} today.", url_for("undo_choice", outfit=number)
+            )
+        return _today_at(number)
+
+    @web.post("/undo/choice")
+    @locked
+    def undo_choice() -> Response:
+        """Forgets what was worn today. Sent from the notice after a choice, it returns to the
+        outfit that was chosen."""
+        try:
+            app.undo_choice(app.clock.today())
+        except DomainError as error:
+            flash(_refusal(error))
+        else:
+            flash("Nothing is marked as worn today.")
+        return _today_at(request.args.get("outfit", type=int))
 
     @web.post("/reroll")
     @locked
@@ -295,6 +338,20 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
         except DomainError as error:
             flash(_refusal(error))
         else:
+            _undoable("Here are three new outfits.", url_for("undo_reroll"))
+            _start_renders(app, day)
+        return redirect(url_for("today"))
+
+    @web.post("/undo/reroll")
+    @locked
+    def undo_reroll() -> Response:
+        day = app.clock.today()
+        try:
+            app.undo_reroll(day)
+        except DomainError as error:
+            flash(_refusal(error))
+        else:
+            flash("The outfits from before are back.")
             _start_renders(app, day)
         return redirect(url_for("today"))
 
@@ -315,6 +372,7 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
             app.record_worn_outfit(day, item_ids)
         except DomainError as error:
             return _wore_form(app, set(item_ids), _refusal(error)), 400
+        _undoable("Saved what you wore today.", url_for("undo_choice"))
         return redirect(url_for("today"))
 
     @web.get("/earlier")
@@ -397,7 +455,11 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
         except DomainError as error:
             flash(_refusal(error))
         else:
-            flash(f"Retired {retired.details.name}. Past days still show it.")
+            back = _filter(request.form.get("type", "")).value or None
+            _undoable(
+                f"Retired {retired.details.name}. Past days still show it.",
+                url_for("restore", item_id=retired.id, type=back),
+            )
         return redirect(_back_to_wardrobe())
 
     @web.post("/wardrobe/<item_id>/restore")
@@ -557,6 +619,26 @@ def _start_renders(app: App, day: date) -> None:
         logger.warning("the images of %s were not started: %s", day, error)
 
 
+def _undoable(text: str, undo: str) -> None:
+    """Shows `text` once on the next page with an Undo button that posts to `undo`. The
+    address travels as the message's flash category, the one string Flask keeps beside it."""
+    flash(text, undo)
+
+
+def _notices() -> list[Notice]:
+    return [
+        Notice(text, None if category == PLAIN else category)
+        for category, text in get_flashed_messages(with_categories=True)
+    ]
+
+
+def _today_at(number: int | None) -> Response:
+    """Today, showing outfit `number` when one is given, so a phone stays on that outfit."""
+    if number is None:
+        return redirect(url_for("today"))
+    return redirect(url_for("today", outfit=number, _anchor=f"outfit-{number}"))
+
+
 def _refusal(error: DomainError) -> str:
     for kind, text in REFUSALS.items():
         if isinstance(error, kind):
@@ -598,8 +680,9 @@ def _filter(value: str) -> Filter:
 
 
 def _back_to_wardrobe() -> str:
-    """The wardrobe as the form's page showed it, filter included."""
-    return url_for("wardrobe", type=_filter(request.form.get("type", "")).value or None)
+    """The wardrobe as the form's page showed it, filter included. The Undo of a notice names
+    the filter in its address instead of a field."""
+    return url_for("wardrobe", type=_filter(request.values.get("type", "")).value or None)
 
 
 def _item_id(text: str) -> ItemId:
