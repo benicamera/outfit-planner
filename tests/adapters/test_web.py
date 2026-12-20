@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import urllib.request
+from collections import Counter
 from collections.abc import Iterator
 from datetime import date, timedelta
 from html.parser import HTMLParser
@@ -200,6 +201,29 @@ def test_opening_today_starts_the_pictures_once(
     assert first.count("Your picture is being drawn. It takes a few minutes.") == 3
     assert again == first
     assert len(bfl.submitted) == 3
+
+
+def test_a_picture_whose_item_photo_is_gone_could_not_be_drawn_and_the_others_are(
+    items: dict[str, ClothingItem], data: Path, bfl: FakeBfl
+) -> None:
+    bfl.statuses = ["Pending"]
+    app = build_app(data)
+    app.curate_day(date.today())
+    outfits = [outfit.items for outfit in app.day_view(date.today()).outfits]
+    count = Counter(item.id for outfit in outfits for item in outfit)
+    lost = next(item for outfit in outfits for item in outfit if count[item.id] == 1)
+    for photo in (data / "photos").glob(f"{lost.photo}.*"):
+        photo.unlink()
+    client = create_app(data).test_client()
+
+    page = text(_page(client))
+    states = client.get("/images/status").get_json()
+
+    assert page.count("Your picture could not be drawn.") == 1
+    assert page.count("Your picture is being drawn.") == 2
+    assert sorted(states.values()) == ["failed", "rendering", "rendering"]
+    assert client.get(f"/photos/{lost.photo}").status_code == 404
+    assert len(bfl.submitted) == 2
 
 
 def test_a_stored_picture_is_shown_and_served(
@@ -804,7 +828,7 @@ def test_saving_the_edit_page_unchanged_changes_nothing(
     [
         (
             {"photo": (io.BytesIO(b"avif"), "shirt.avif", "image/avif")},
-            "The photo must be a BMP, JPEG, PNG, TIFF or WEBP image.",
+            "The photo is not a BMP, JPEG, PNG, TIFF or WEBP image.",
         ),
         ({"dress_code": None}, "An item must suit at least one dress code."),
         ({"warmth": "9"}, "Warmth must be 1 to 5, got 9."),

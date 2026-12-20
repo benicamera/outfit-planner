@@ -56,7 +56,7 @@ from outfit_planner.adapters.outbound.imaging.shrink import (
 from outfit_planner.adapters.outbound.persistence.json_files import CorruptStore
 from outfit_planner.adapters.outbound.storage.files import FolderBusy, folder_lock
 from outfit_planner.application.day_view import DayView, ImageState
-from outfit_planner.application.ports import Image, ImageGenerationFailed
+from outfit_planner.application.ports import Image, PhotoUnavailable
 from outfit_planner.application.wardrobe import WardrobeEntry, item_order
 from outfit_planner.bootstrap import (
     BFL_API_KEY,
@@ -547,8 +547,8 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
     @web.get("/images/status")
     @locked
     def image_states() -> dict[str, str]:
-        """Each of today's pictures as ready, rendering or waiting, after storing those that
-        are done. The page asks while a picture is being drawn; nothing here waits."""
+        """Each of today's pictures as ready, rendering, failed or waiting, after storing those
+        that are done. The page asks while a picture is being drawn; nothing here waits."""
         app.collect_images()
         try:
             view = app.day_view(app.clock.today())
@@ -569,7 +569,7 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
             abort(404)
         try:
             return _immutable(app.photos.get(PhotoRef(ref)))
-        except FileNotFoundError:
+        except PhotoUnavailable:
             abort(404)
 
     return web
@@ -620,7 +620,7 @@ def _start_renders(app: App, day: date) -> None:
         return
     try:
         app.render_day_images(day)
-    except (ImageGenerationFailed, OSError) as error:
+    except OSError as error:
         logger.warning("the images of %s were not started: %s", day, error)
 
 

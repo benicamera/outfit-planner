@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import date
@@ -13,6 +14,7 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from outfit_planner.adapters.inbound.web.format import long_date, short_date
+from outfit_planner.bootstrap import build_app
 from tests.adapters.fake_bfl import API_KEY, running
 from tests.ui.conftest import PHONE, picture, serving
 
@@ -252,6 +254,40 @@ def test_a_picture_being_drawn_appears_once_it_is_stored(data: Path, desktop: Pa
             expect(desktop.get_by_text(DRAWING)).to_have_count(0)
             assert drawn.evaluate("img => img.decode().then(() => img.naturalWidth)") == 32
             assert len(bfl.submitted) == 3
+
+
+def lose_a_photo(data: Path) -> int:
+    """Curates today and deletes the photo of an item that only one outfit has. Returns the
+    number of that outfit."""
+    app = build_app(data)
+    app.curate_day(date.today())
+    outfits = app.day_view(date.today()).outfits
+    count = Counter(item.id for outfit in outfits for item in outfit.items)
+    lost = next(item for outfit in outfits for item in outfit.items if count[item.id] == 1)
+    for photo in (data / "photos").glob(f"{lost.photo}.*"):
+        photo.unlink()
+    return next(outfit.number for outfit in outfits if lost in outfit.items)
+
+
+def test_a_picture_that_cannot_be_drawn_does_not_hold_up_the_others(
+    data: Path, desktop: Page
+) -> None:
+    broken = lose_a_photo(data)
+    with running() as bfl:
+        bfl.statuses = ["Ready"]
+        bfl.image = picture(7, ".jpg")
+        (data / "settings.json").write_text(json.dumps({"imaging": {"endpoint": bfl.base_url}}))
+        with serving(data, BFL_API_KEY=API_KEY, no_proxy="*") as site:
+            desktop.clock.install()
+            desktop.goto(f"{site}/?outfit={broken}")
+            expect(shown(desktop).get_by_text("Your picture could not be drawn.")).to_be_visible()
+
+            desktop.clock.run_for(10_000)
+
+            # two pictures, each shown in its outfit and in the picker
+            expect(desktop.locator('.art[data-state="ready"]')).to_have_count(4)
+            expect(shown(desktop).get_by_text("Your picture could not be drawn.")).to_be_visible()
+            assert len(bfl.submitted) == 2
 
 
 def test_an_outfit_that_was_not_suggested_is_recorded(site: str, desktop: Page) -> None:

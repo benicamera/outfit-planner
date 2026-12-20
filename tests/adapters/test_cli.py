@@ -626,7 +626,51 @@ def test_render_without_an_api_key_is_an_error(
 
     assert result.code == 1
     assert "no BFL API key" in result.err
-    assert images.out.count("pending, not started: run `render`") == 3
+    assert images.out.count("failed: no BFL API key") == 3
+
+
+def test_a_missing_photo_fails_only_its_outfit(
+    cli: Cli, ids: dict[str, str], bfl: FakeBfl, tmp_path: Path
+) -> None:
+    outfits = [outfit.split(", ") for outfit in cli("today", "--date", DAY).outfits]
+    worn_by = {name: [o for o in outfits if name in o] for outfit in outfits for name in outfit}
+    name = next(name for name, found in worn_by.items() if len(found) == 1)
+    broken = outfits.index(worn_by[name][0])
+    wardrobe = json.loads((tmp_path / "data" / "wardrobe.json").read_text())
+    for photo in (tmp_path / "data" / "photos").glob(f"{wardrobe[ids[name]]['photo']}.*"):
+        photo.unlink()
+
+    result = cli("render", "--date", DAY)
+    images = cli("images", "--date", DAY)
+
+    assert result.code == 0
+    assert result.out.splitlines() == [
+        f"started 2 image render(s) for {DAY}; `collect` stores them",
+        f"not started: the photo of {name} cannot be read",
+    ]
+    states = [line.split(": ", 1)[1] for line in images.out.splitlines()]
+    assert states.pop(broken) == f"failed: the photo of {name} cannot be read; `render` tries again"
+    assert states == ["pending, rendering"] * 2
+    assert len(bfl.submitted) == 2
+
+
+def test_a_render_left_pending_by_an_older_version_times_out_and_starts_again(
+    cli: Cli, ids: dict[str, str], bfl: FakeBfl, tmp_path: Path
+) -> None:
+    bfl.statuses = ["Pending"]
+    cli("render", "--date", DAY)
+    renders = tmp_path / "data" / "renders.json"
+    jobs = {key: state["job"] for key, state in json.loads(renders.read_text()).items()}
+    renders.write_text(json.dumps(jobs))  # as stored before renders had a start time
+
+    collected = cli("collect")
+    stored = json.loads(renders.read_text())
+    again = cli("render", "--date", DAY)
+
+    assert collected.out.strip() == "0 image(s) stored, 3 failed, 0 still rendering"
+    assert {state["failed"] for state in stored.values()} == {"timed_out"}
+    assert again.out.startswith("started 3 image render(s)")
+    assert len(bfl.submitted) == 6
 
 
 def test_the_api_key_file_in_the_data_folder_is_read(

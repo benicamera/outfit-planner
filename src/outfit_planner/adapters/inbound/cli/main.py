@@ -25,7 +25,13 @@ from outfit_planner.adapters.outbound.imaging.shrink import (
 )
 from outfit_planner.adapters.outbound.persistence.json_files import CorruptStore
 from outfit_planner.adapters.outbound.storage.files import FolderBusy, folder_lock
-from outfit_planner.application.ports import Image, SourceUnavailable, WardrobeRepository
+from outfit_planner.application.ports import (
+    Image,
+    RenderFailed,
+    Rendering,
+    SourceUnavailable,
+    WardrobeRepository,
+)
 from outfit_planner.application.wardrobe import item_order
 from outfit_planner.bootstrap import App, build_app
 from outfit_planner.domain.errors import DayNotFound, DomainError, ItemNotFound
@@ -169,9 +175,9 @@ def _render(app: App, args: argparse.Namespace) -> str:
     day = app.curate_day(_day(app, args.date)).day
     result = app.render_day_images(day)
     if result.failures and not result.started:
-        raise CliError(f"no image render started: {result.failures[0]}")
+        raise CliError(f"no image render started: {result.failures[0].detail}")
     lines = [f"started {result.started} image render(s) for {day}; `collect` stores them"]
-    lines += [f"not started: {failure}" for failure in result.failures]
+    lines += [f"not started: {failure.detail}" for failure in result.failures]
     return "\n".join(lines)
 
 
@@ -184,19 +190,22 @@ def _collect(app: App, args: argparse.Namespace) -> str:
 
 
 def _images(app: App, args: argparse.Namespace) -> str:
-    renders = app.plan_day_renders(_day(app, args.date))
-    pending = app.render_jobs.pending()
+    planned = app.plan_day_renders(_day(app, args.date))
+    renders = app.renders.all()
     lines: list[str] = []
-    for number, render in enumerate(renders.outfits, start=1):
+    for number, render in enumerate(planned.outfits, start=1):
         names = ", ".join(item.details.name for item in sorted(render.items, key=item_order))
         path = app.images.path(render.key)
+        state = renders.get(render.key)
         if path is not None:
-            state = str(path)
-        elif render.key in pending:
-            state = "pending, rendering"
+            shown = str(path)
+        elif isinstance(state, Rendering):
+            shown = "pending, rendering"
+        elif isinstance(state, RenderFailed):
+            shown = f"failed: {state.detail}; `render` tries again"
         else:
-            state = "pending, not started: run `render`"
-        lines.append(f"{number}. {names}: {state}")
+            shown = "pending, not started: run `render`"
+        lines.append(f"{number}. {names}: {shown}")
     return "\n".join(lines)
 
 
