@@ -110,7 +110,7 @@ class World:
         self.clock.moment += timedelta(minutes=minutes)
 
     def reroll(self) -> None:
-        RerollDay(self.wardrobe, self.suggestions, self.curator)(DAY)
+        RerollDay(self.wardrobe, self.suggestions, self.curator, self.clock)(DAY)
 
     def next_day(self) -> None:
         self.wait(24 * 60)
