@@ -8,16 +8,18 @@ and photos are served without it: their files are written whole and never change
 from __future__ import annotations
 
 import functools
+import hmac
+import ipaddress
 import logging
 import re
 import secrets
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, flash, redirect, render_template, request, url_for
+from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
 from werkzeug import Response
 from werkzeug.datastructures import FileStorage, MultiDict
 from werkzeug.exceptions import InternalServerError
@@ -48,6 +50,7 @@ from outfit_planner.bootstrap import (
     Secret,
     build_app,
     check_calendar_url,
+    read_secret,
     secret_state,
     store_secret,
 )
@@ -74,10 +77,21 @@ from outfit_planner.domain.wardrobe import (
 
 logger = logging.getLogger(__name__)
 
-LOOPBACK = ["localhost", "127.0.0.1", "::1"]
-"""The host names a browser on this machine uses. Requests naming any other host are refused,
-so a web page cannot reach the app through a domain name that points at this machine."""
-WILDCARDS = {"", "0.0.0.0", "::"}
+PASSWORD = Secret("OUTFIT_PLANNER_PASSWORD", "password")
+"""The password the web UI asks for. Serving on any address but this machine's needs one."""
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; object-src 'none'; "
+    "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "same-origin",
+    "X-Content-Type-Options": "nosniff",
+}
+"""Sent with every response: only the app's own files run or load, no other site frames a
+page, and only the app's own pages learn where a request came from."""
+OPEN_ENDPOINTS = {"login", "sign_in", "static"}
+"""What a browser that has not given the password may load: the sign-in page and its files."""
+LOCAL_PATH = re.compile(r"/(?!/)[\w/.?=&%-]*", re.ASCII)
+"""A page of this app to return to after signing in, never another site."""
 OTHER_SITES = {"cross-site", "same-site"}
 """Sec-Fetch-Site values of a request another site started (same-site: another port here)."""
 HASH = re.compile(r"[0-9a-f]{64}")
@@ -144,19 +158,29 @@ FILTERS = [
 ]
 
 
-def serve(data_dir: Path, host: str, port: int) -> None:
-    """Serves the web UI until interrupted. Bound to all interfaces, it trusts any host name."""
-    trusted = None if host in WILDCARDS else [*LOOPBACK, host]
-    run_simple(host, port, create_app(data_dir, trusted), threaded=True)
+def serve(data_dir: Path, host: str, port: int, other_names: Collection[str] = ()) -> None:
+    """Serves the web UI until interrupted. Other devices can reach any address but this
+    machine's, so serving there needs the password, and the app then asks for it."""
+    password = read_secret(data_dir, PASSWORD)
+    if not password and not _loopback(host):
+        raise InvalidSettings(
+            f"other devices can reach {host}, so the app needs a password there: "
+            f"set {PASSWORD.variable} or write it to {data_dir / PASSWORD.filename}"
+        )
+    app = create_app(data_dir, [host, *other_names], password)
+    run_simple(host, port, app, threaded=True)
 
 
-def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Flask:
+def create_app(data_dir: Path, host_names: Collection[str] = (), password: str = "") -> Flask:
+    """The web UI over a data folder. It answers requests that name this machine by an IP
+    address, `localhost` or one of `host_names`, and asks for `password` unless it is empty."""
     with folder_lock(data_dir):
         app = build_app(data_dir)
     web = Flask(__name__)
     settings_file = data_dir / "settings.json"
+    known_hosts = {"localhost", *(name.lower() for name in host_names)}
     web.secret_key = secrets.token_bytes(32)
-    web.config["TRUSTED_HOSTS"] = trusted_hosts
+    web.config["SESSION_COOKIE_SAMESITE"] = "Lax"
     web.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD
     for each in (
         appointments_sentence,
@@ -173,7 +197,20 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
 
     @web.context_processor
     def shared() -> dict[str, object]:
-        return {"ImageState": ImageState, "renders_images": app.renders_images}
+        return {
+            "ImageState": ImageState,
+            "renders_images": app.renders_images,
+            "asks_password": bool(password),
+        }
+
+    @web.before_request
+    def named_host() -> None:
+        """Refuses a request that names another host, so a web page cannot reach the app
+        through a domain name that points at this machine. An IP address cannot be such a
+        name, so it is answered."""
+        name = urlsplit(f"//{request.host}").hostname or ""
+        if name not in known_hosts and not _ip_address(name):
+            abort(400)
 
     @web.before_request
     def same_origin() -> None:
@@ -200,6 +237,20 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
         cause = error.original_exception
         damaged = str(cause) if isinstance(cause, CorruptStore) else None
         return render_template("error.html", damaged=damaged, again=_again()), 500
+
+    @web.before_request
+    def signed_in() -> Response | None:
+        """With a password, every page but the sign-in page asks for it first; a page that
+        was asked for opens once it is given."""
+        if not password or session.get("signed_in") or request.endpoint in OPEN_ENDPOINTS:
+            return None
+        back = request.full_path.rstrip("?") if request.method == "GET" else None
+        return redirect(url_for("login", next=back))
+
+    @web.after_request
+    def protect(response: Response) -> Response:
+        response.headers.update(SECURITY_HEADERS)
+        return response
 
     def locked[**P, R](view: Callable[P, R]) -> Callable[P, R]:
         @functools.wraps(view)
@@ -359,6 +410,28 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
         flash("Saved your settings. Today's outfits keep the settings they were curated with.")
         return redirect(url_for("settings"))
 
+    @web.get("/login")
+    def login() -> Response | str:
+        if not password or session.get("signed_in"):
+            return redirect(_local(request.args.get("next", "")))
+        return render_template("login.html", page="login", secret=PASSWORD)
+
+    @web.post("/login")
+    def sign_in() -> Response | tuple[str, int]:
+        given = request.form.get("password", "").encode()
+        if not hmac.compare_digest(given, password.encode()):
+            error = "That is not the password."
+            return render_template("login.html", page="login", secret=PASSWORD, error=error), 403
+        session.clear()
+        session["signed_in"] = True
+        session.permanent = True
+        return redirect(_local(request.args.get("next", "")))
+
+    @web.post("/logout")
+    def sign_out() -> Response:
+        session.clear()
+        return redirect(url_for("login"))
+
     @web.get("/images/status")
     @locked
     def image_states() -> dict[str, str]:
@@ -388,6 +461,28 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
             abort(404)
 
     return web
+
+
+def _loopback(host: str) -> bool:
+    """Whether only this machine can reach the address."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _ip_address(name: str) -> bool:
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
+def _local(target: str) -> str:
+    return target if LOCAL_PATH.fullmatch(target) else url_for("today")
 
 
 def _followed_link() -> bool:
@@ -534,5 +629,4 @@ def _immutable(image: Image) -> Response:
     """Images and photos are named by a hash of what they show, so a browser keeps them."""
     response = Response(image.data, mimetype=image.media_type)
     response.headers["Cache-Control"] = IMMUTABLE
-    response.headers["X-Content-Type-Options"] = "nosniff"
     return response
