@@ -155,13 +155,15 @@ Its operations:
 - **wear**: sets worn to an outfit that was not suggested. May be changed during the day.
 - Derived: the current round, the index of the chosen suggestion (if worn is one of them), and the rejected outfits (everything offered except worn). Rounds are never deleted, so rejected outfits stay as a taste signal.
 
-**RuleBasedCurator**: enumerates valid combinations of the available items, keeps those that suit the day, and draws three of them by the user's taste. It leaves accessories out, because they are optional and no rule scores them.
+**RuleBasedCurator**: builds valid outfits from the available items, keeps those that suit the day, and draws three of them by the user's taste. It leaves accessories out, because they are optional and no rule scores them.
 
 Suitability is a fit score, 0 at best:
 - weather fit: minus the distance between the outfit's warmth and a target warmth, and a penalty for no waterproof item when rain is 50 % likely or more. The outfit's warmth is the mean warmth of the base layer plus the outerwear's warmth. The target rises one step per 3.5 °C below 24 °C;
 - occasion fit: a penalty for each item that does not suit the strictest dress code of the day (appointments without one are classified by keyword).
 
 The curator keeps the outfits within `fit_tolerance` (1.5) of the best fit, or the three best if fewer are within it, and leaves out the outfits offered earlier that day (`CurationContext.offered`, which `RerollDay` fills).
+
+A wardrobe of 200 items has over a million combinations, so the curator does not build them all. It groups the items that the day's fit cannot tell apart: one category, and the same warmth when there is weather, waterproofing when rain is likely, and suitability for the day's dress code when it has one. The fit is worked out once per combination of groups, and only the combinations that suit the day are built into outfits. A group of more than four items takes part with its three items worn most and one other drawn at random each round, so items worn seldom or never still come up; a smaller group takes part whole, so a small wardrobe is searched in full. Every group takes part, so the best fit is the same as over all combinations. The outfit with the highest score B among all items of the suitable combinations is added when the chosen items miss it (a pair worn together once scores below a pair never worn together, so it can need an item worn little); a branch-and-bound search finds it without building every outfit.
 
 Taste comes from every worn outfit in the history:
 - each item earns a point A per wear;
