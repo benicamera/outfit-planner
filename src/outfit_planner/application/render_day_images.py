@@ -58,7 +58,7 @@ class OutfitRender:
 @dataclass(frozen=True)
 class DayRenders:
     """The day's scene (its occasion and the user's photo, with the photo's hash) and one
-    `OutfitRender` per current outfit. `first_round` is True while the current round is 
+    `OutfitRender` per current outfit. `first_round` is True while the current round is
     the one the day was curated with."""
 
     occasion: DressCode | None
