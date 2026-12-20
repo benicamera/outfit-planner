@@ -25,6 +25,7 @@ from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from outfit_planner.adapters.outbound.imaging.bfl_flux import BflSettings
+from outfit_planner.adapters.outbound.storage.files import write_atomically
 from outfit_planner.domain.curation import DEFAULT_SETTINGS, CurationSettings
 from outfit_planner.domain.errors import InvalidSettings
 from outfit_planner.domain.wardrobe import DressCode
@@ -74,11 +75,9 @@ def load_settings(path: Path) -> Settings:
 
 
 def save_settings(path: Path, settings: Settings) -> None:
-    """Writes the whole file to a temporary file first, so a crash never leaves half of it."""
+    """Writes the whole file at once, readable by the user only, since it places their home."""
     text = json.dumps(dump_settings(settings), indent=2, ensure_ascii=False) + "\n"
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(text, encoding="utf-8")
-    temporary.replace(path)
+    write_atomically(path, text.encode())
 
 
 def parse_settings(raw: object) -> Settings:

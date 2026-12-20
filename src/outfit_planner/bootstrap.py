@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import tempfile
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum
@@ -24,6 +23,7 @@ from outfit_planner.adapters.outbound.storage.files import (
     FileImageStore,
     FilePhotoStore,
     FileUserPhoto,
+    write_atomically,
 )
 from outfit_planner.adapters.outbound.weather.open_meteo import NoWeather, OpenMeteoWeather
 from outfit_planner.application.curate_day import CurateDay
@@ -209,21 +209,13 @@ def secret_state(data_dir: Path, secret: Secret) -> SecretState:
 
 
 def store_secret(data_dir: Path, secret: Secret, value: str | None) -> None:
-    """Saves the secret to its file, readable by the user only, or removes the file for None.
-    The file is written whole under a temporary name, so a crash never leaves half of it."""
+    """Saves the secret to its file, written whole and readable by the user only, or removes
+    the file for None."""
     path = data_dir / secret.filename
     if value is None:
         path.unlink(missing_ok=True)
         return
-    data_dir.mkdir(parents=True, exist_ok=True)
-    descriptor, name = tempfile.mkstemp(dir=data_dir, prefix=f".{secret.filename}.")
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            file.write(value.strip() + "\n")
-        Path(name).replace(path)
-    except BaseException:
-        Path(name).unlink(missing_ok=True)
-        raise
+    write_atomically(path, (value.strip() + "\n").encode())
 
 
 def check_calendar_url(url: str) -> None:

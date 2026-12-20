@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Something went wrong{% endblock %}
+{% block main %}
+<div class="empty">
+<h1>Something went wrong</h1>
+{% if damaged %}
+<p>A file in your data folder cannot be read. Fix it, move it away or restore it from a backup, then try again.</p>
+<p class="error" role="alert"><code>{{ damaged }}</code></p>
+{% else %}
+<p>Outfit planner could not finish this page. The terminal that runs <code>outfit-planner serve</code> shows what happened.</p>
+{% endif %}
+{% if again %}<p><a class="button" href="{{ again }}">Try again</a></p>{% endif %}
+</div>
+{% endblock %}

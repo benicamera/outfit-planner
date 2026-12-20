@@ -1,17 +1,37 @@
 import hashlib
+import time
 from pathlib import Path
 
 import pytest
 
+from outfit_planner.adapters.outbound.storage import files
 from outfit_planner.adapters.outbound.storage.files import (
     FileImageStore,
     FilePhotoStore,
     FileUserPhoto,
+    FolderBusy,
+    folder_lock,
 )
 from outfit_planner.application.ports import Image, PhotoUnavailable
 from outfit_planner.domain.outfit import OutfitKey
 
 PNG = Image(b"\x89PNG\r\n\x1a\nfront", "image/png")
+
+
+def test_the_folder_lock_gives_up_while_another_holds_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(files, "LOCK_TIMEOUT_S", 0.3)
+
+    with folder_lock(tmp_path):
+        started = time.monotonic()
+        with pytest.raises(FolderBusy), folder_lock(tmp_path):
+            pass
+        waited = time.monotonic() - started
+
+    assert 0.3 <= waited < 3
+    with folder_lock(tmp_path):
+        pass
 
 
 def test_a_photo_is_stored_under_the_hash_of_its_bytes(tmp_path: Path) -> None:
