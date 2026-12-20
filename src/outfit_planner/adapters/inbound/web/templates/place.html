@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% from "place_search.html" import place_search %}
+{% block title %}Find your city{% endblock %}
+{% block main %}
+<div class="page">
+<h1>Find your city</h1>
+<p class="lead">The weather is forecast for the place you choose, and its time zone decides which day is today.</p>
+{{ place_search(url_for('find_place'), url_for('use_place'), city, places, error) }}
+<div class="actions"><a href="{{ url_for('settings') }}">Back to settings</a></div>
+</div>
+{% endblock %}

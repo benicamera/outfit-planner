@@ -1,0 +1,25 @@
+{# A search for a city by its name, and the places found, each a button that saves it. #}
+{% macro place_search(find, use, city, places, error) %}
+<form class="search" method="get" action="{{ find }}" role="search">
+<label for="city">City</label>
+<div class="search-row">
+<input id="city" name="city" type="search" value="{{ city }}" required autocomplete="off" spellcheck="false"{% if not city %} autofocus{% endif %}>
+<button class="button">Find</button>
+</div>
+</form>
+{% if error %}<p class="error" role="alert">{{ error }}</p>
+{% elif places %}
+<ul class="places" aria-label="Places called {{ city }}">
+{% for place in places %}
+<li><form method="post" action="{{ use }}">
+<input type="hidden" name="latitude" value="{{ place.latitude }}">
+<input type="hidden" name="longitude" value="{{ place.longitude }}">
+<input type="hidden" name="timezone" value="{{ place.timezone }}">
+<input type="hidden" name="label" value="{{ place|place_name }}">
+<button class="place"><strong>{{ place.name }}</strong><span>{{ place|place_area }}</span></button>
+</form></li>
+{% endfor %}
+</ul>
+{% elif city %}<p class="lead">No place called “{{ city }}” was found. Check the spelling, or try a larger town nearby.</p>
+{% endif %}
+{% endmacro %}

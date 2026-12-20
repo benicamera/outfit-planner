@@ -19,6 +19,7 @@ from playwright.sync_api import Browser, Error, Page, ViewportSize, sync_playwri
 
 from outfit_planner.application.ports import Image
 from outfit_planner.bootstrap import build_app
+from outfit_planner.config import Settings, save_settings
 from outfit_planner.domain.wardrobe import Category, DressCode, ItemDetails, WashCycle
 
 INSTALLED_CHROMIUM = "/opt/pw-browsers/chromium"
@@ -61,11 +62,13 @@ def browser() -> Iterator[Browser]:
 
 @pytest.fixture
 def data(tmp_path: Path) -> Path:
+    """A data folder that has been set up: default settings and the wardrobe."""
     folder = tmp_path / "data"
     app = build_app(folder)
     for shade, (name, category, warmth, wash) in enumerate(WARDROBE):
         details = ItemDetails(name, category, warmth, frozenset({DressCode.CASUAL}), wash=wash)
         app.add_item(details, Image(picture(shade), "image/png"))
+    save_settings(folder / "settings.json", Settings())
     return folder
 
 

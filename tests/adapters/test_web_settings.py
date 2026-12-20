@@ -58,7 +58,7 @@ def test_the_form_reads_back_the_settings_it_shows() -> None:
             dress_code_keywords={DressCode.FORMAL: ("gala",)},
         ),
         location=Location(52.52, 13.41, "Europe/Berlin"),
-        imaging=BflSettings(render_timeout_min=45),
+        imaging=BflSettings(render_timeout_min=45, daily_budget_credits=12.5),
     )
 
     for settings in (Settings(), custom):
@@ -106,6 +106,18 @@ def test_a_render_timeout_out_of_range_is_refused_by_its_label(
     assert response.status_code == 400
     assert "Render timeout (min) must be 1 to 1440." in response.get_data(as_text=True)
     assert not (data / "settings.json").exists()
+
+
+def test_the_daily_budget_is_saved_and_a_negative_one_refused_by_its_label(
+    client: FlaskClient, data: Path
+) -> None:
+    refused = _save(client, imaging__daily_budget_credits="-5")
+    saved = _save(client, imaging__daily_budget_credits="250")
+
+    assert refused.status_code == 400
+    assert "Daily budget (credits) must be 0 or more." in refused.get_data(as_text=True)
+    assert saved.status_code == 302
+    assert load_settings(data / "settings.json").imaging.daily_budget_credits == 250
 
 
 def test_a_secret_is_saved_for_the_user_only_and_never_shown(

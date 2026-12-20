@@ -19,6 +19,7 @@ from tests.builders import DAY, ids, wardrobe, weather
 from tests.fakes import (
     FakeImageGenerator,
     FixedClock,
+    InMemoryCosts,
     InMemoryImageStore,
     InMemoryPhotoStore,
     InMemoryRenders,
@@ -72,7 +73,14 @@ class World:
 
     def start_renders(self) -> None:
         RenderDayImages(
-            self.plan, self.photos, self.generator, self.images, self.renders, self.clock
+            self.plan,
+            self.photos,
+            self.generator,
+            self.images,
+            self.renders,
+            self.clock,
+            InMemoryCosts(),
+            daily_budget=100,
         )(DAY)
 
     def collect(self) -> None:

@@ -45,7 +45,7 @@ The `outfit-planner` command keeps your data in `~/.outfit-planner`. To use anot
 Add each item with a photo, then ask for the day's outfits:
 
 ```bash
-uv run outfit-planner add "blue jeans" --category bottom --warmth 3 --dress-code casual --photo jeans.jpg
+uv run outfit-planner add "blue jeans" --category bottom --warmth 3 --dress-code casual smart-casual --photo jeans.jpg
 uv run outfit-planner items
 uv run outfit-planner today
 uv run outfit-planner choose 2
@@ -61,7 +61,7 @@ uv run outfit-planner serve
 
 It runs until you stop it (Ctrl+C) and answers only on this machine, without a password. `--host` and `--port` change that. An address that other devices can reach, such as `--host 0.0.0.0`, needs a password: set `OUTFIT_PLANNER_PASSWORD` or write it to the file `password` in the data folder, and each browser then signs in with it. The app answers requests that name this machine by an IP address or `localhost`; to open it by a host name such as `pi.local`, add `--allow-host pi.local`. The password crosses the network unencrypted, so open the app to other devices only on a network you trust.
 
-To get the weather, put your location in `settings.json` in the data folder:
+The first time the web UI opens on a new data folder, it asks for your city, offers to take a BFL API key for the outfit pictures, and then asks for your first clothes. The Settings page can find your city again by its name. Without the web UI, put your location in `settings.json` in the data folder to get the weather:
 
 ```json
 {

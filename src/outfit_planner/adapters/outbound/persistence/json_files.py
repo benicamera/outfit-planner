@@ -1,4 +1,4 @@
-"""The wardrobe, the days and the renders as JSON files.
+"""The wardrobe, the days, the renders and their costs as JSON files.
 
 The wardrobe is one file, an object keyed by item id. Each day is its own file, named by
 its date. Categories are stored by value and dress codes by lower-case name, dates and
@@ -20,6 +20,7 @@ from typing import cast
 
 from outfit_planner.adapters.outbound.storage.files import write_atomically
 from outfit_planner.application.ports import (
+    Charge,
     FailureReason,
     RenderFailed,
     Rendering,
@@ -102,10 +103,11 @@ class JsonSuggestions:
 
 
 class JsonRenders:
-    """Satisfies `Renders`: one file, an object from image key to `{"job", "started"}` for a
-    render under way or `{"failed", "detail", "at"}` for a failed one. A missing file is no
-    render at all. A job stored as a bare string, as before renders had a start time, counts
-    as started long ago."""
+    """Satisfies `Renders`: one file, an object from image key to `{"job", "started",
+    "attempts"}` for a render under way or `{"failed", "detail", "at", "attempts"}` for a
+    failed one. A missing file is no render at all. A job stored as a bare string, as before
+    renders had a start time, counts as started long ago; a render stored without its
+    attempts counts as the first."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -125,12 +127,53 @@ class JsonRenders:
         _write(self.path, {key: _encode_render(state) for key, state in renders.items()})
 
 
+class JsonCosts:
+    """Satisfies `CostLedger`: one file, a list of `{"day", "at", "outfit", "credits"}`, oldest
+    first. A missing file is no charge at all."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def charges_on(self, day: date) -> list[Charge]:
+        return [charge for charge in self._load() if charge.day == day]
+
+    def add(self, charge: Charge) -> None:
+        _write(self.path, [_encode_charge(each) for each in [*self._load(), charge]])
+
+    def _load(self) -> list[Charge]:
+        return _read(self.path, lambda raw: [_decode_charge(each) for each in _list(raw)]) or []
+
+
+def _encode_charge(charge: Charge) -> dict[str, object]:
+    return {
+        "day": charge.day.isoformat(),
+        "at": charge.at.isoformat(),
+        "outfit": charge.key,
+        "credits": charge.credits,
+    }
+
+
+def _decode_charge(raw: object) -> Charge:
+    fields = _object(raw)
+    return Charge(
+        day=_date(fields["day"]),
+        at=_moment(fields["at"]),
+        key=OutfitKey(_str(fields["outfit"])),
+        credits=_optional(fields["credits"], _float),
+    )
+
+
 def _encode_render(state: RenderState) -> dict[str, object]:
     match state:
-        case Rendering(job, started):
-            return {"job": job, "started": started.isoformat()}
-        case RenderFailed(reason, detail, at):
-            return {"failed": reason.value, "detail": detail, "at": at.isoformat()}
+        case Rendering(job, started, attempts):
+            return {"job": job, "started": started.isoformat(), "attempts": attempts}
+        case RenderFailed(reason, detail, at, attempts):
+            return {
+                "failed": reason.value,
+                "detail": detail,
+                "at": at.isoformat(),
+                "attempts": attempts,
+            }
 
 
 def _decode_renders(raw: object) -> dict[OutfitKey, RenderState]:
@@ -141,10 +184,14 @@ def _decode_render(raw: object) -> RenderState:
     if isinstance(raw, str):
         return Rendering(RenderJob(raw), LONG_AGO)
     fields = _object(raw)
+    attempts = _int(fields.get("attempts", 1))
     if "job" in fields:
-        return Rendering(RenderJob(_str(fields["job"])), _moment(fields["started"]))
+        return Rendering(RenderJob(_str(fields["job"])), _moment(fields["started"]), attempts)
     return RenderFailed(
-        FailureReason(_str(fields["failed"])), _str(fields["detail"]), _moment(fields["at"])
+        FailureReason(_str(fields["failed"])),
+        _str(fields["detail"]),
+        _moment(fields["at"]),
+        attempts,
     )
 
 

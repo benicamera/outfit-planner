@@ -27,6 +27,7 @@ from outfit_planner.adapters.outbound.storage import files
 from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.ports import Image
 from outfit_planner.bootstrap import build_app
+from outfit_planner.config import Settings, save_settings
 from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode, ItemDetails
 from tests.adapters.fake_bfl import API_KEY, FakeBfl, running
 from tests.builders import oversized_png
@@ -70,8 +71,12 @@ def text(html: str) -> str:
 
 @pytest.fixture
 def data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A data folder that has been set up: it has settings, the defaults."""
     monkeypatch.delenv("BFL_API_KEY", raising=False)
-    return tmp_path / "data"
+    folder = tmp_path / "data"
+    folder.mkdir()
+    save_settings(folder / "settings.json", Settings())
+    return folder
 
 
 def _add(data: Path, *names: str) -> dict[str, ClothingItem]:
@@ -278,6 +283,39 @@ def test_a_picture_whose_item_photo_is_gone_could_not_be_drawn_and_the_others_ar
     assert sorted(states.values()) == ["failed", "rendering", "rendering"]
     assert client.get(f"/photos/{lost.photo}").status_code == 404
     assert len(bfl.submitted) == 2
+
+
+def test_reloading_today_does_not_submit_a_moderated_picture_again(
+    items: dict[str, ClothingItem], data: Path, bfl: FakeBfl
+) -> None:
+    bfl.statuses = ["Request Moderated"]
+    client = create_app(data).test_client()
+    _page(client)
+    states = client.get("/images/status").get_json()
+
+    pages = [text(_page(client)) for _ in range(6)]
+
+    assert sorted(states.values()) == ["failed"] * 3
+    assert all(page.count("Your picture could not be drawn.") == 3 for page in pages)
+    assert len(bfl.submitted) == 3
+
+
+def test_new_outfits_past_the_daily_budget_are_not_drawn(
+    items: dict[str, ClothingItem], data: Path, bfl: FakeBfl
+) -> None:
+    bfl.statuses = ["Pending"]
+    bfl.submit_extra = {"cost": 9}
+    imaging = {"endpoint": bfl.base_url, "daily_budget_credits": 20}
+    (data / "settings.json").write_text(json.dumps({"imaging": imaging}))
+    client = create_app(data).test_client()
+
+    first = text(_page(client))
+    _post(client, "/reroll")
+    rerolled = text(_page(client))
+
+    assert first.count("Your picture is being drawn.") == 3
+    assert rerolled.count("Your picture could not be drawn.") == 3
+    assert len(bfl.submitted) == 3
 
 
 def test_a_stored_picture_is_shown_and_served(
@@ -1010,5 +1048,5 @@ def test_serve_answers_on_this_machine_and_leaves_the_folder_unlocked(data: Path
         server.terminate()
         server.wait(timeout=10)
 
-    assert "Not enough clothes yet" in text(page)
+    assert "Add your clothes" in text(page)
     assert (items.returncode, items.stdout) == (0, "no items\n")

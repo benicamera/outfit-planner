@@ -14,8 +14,9 @@ import logging
 import re
 import secrets
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
+from enum import Enum
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -44,6 +45,8 @@ from outfit_planner.adapters.inbound.web.format import (
     item_meta,
     long_date,
     names,
+    place_area,
+    place_name,
     short_date,
     supply_sentence,
     wardrobe_count,
@@ -66,6 +69,8 @@ from outfit_planner.application.ports import (
     Image,
     ImageGenerationFailed,
     PhotoUnavailable,
+    Place,
+    SourceUnavailable,
 )
 from outfit_planner.application.wardrobe import WardrobeEntry, item_order
 from outfit_planner.bootstrap import (
@@ -80,7 +85,7 @@ from outfit_planner.bootstrap import (
     secret_state,
     store_secret,
 )
-from outfit_planner.config import Settings, load_settings, parse_settings, save_settings
+from outfit_planner.config import Location, Settings, load_settings, parse_settings, save_settings
 from outfit_planner.domain.errors import (
     AlreadyWorn,
     DayNotFound,
@@ -161,6 +166,14 @@ WORN_FIELDS = [
 ]
 """The fields of the form for an outfit that was not suggested, and whether each takes
 several items."""
+
+
+class Step(Enum):
+    """The steps that set up a new data folder, in order, named as the page shows them."""
+
+    PLACE = "Your city"
+    PICTURES = "Pictures"
+    CLOTHES = "Clothes"
 
 
 class FormError(Exception):
@@ -258,6 +271,8 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
         item_meta,
         long_date,
         names,
+        place_area,
+        place_name,
         short_date,
         supply_sentence,
         wardrobe_count,
@@ -335,6 +350,19 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
                 return view(*args, **kwargs)
 
         return run
+
+
+    def save_place(form: Mapping[str, str]) -> str:
+        """Saves the place a search result names as where the user is, keeping every other
+        setting, and rebuilds the app on it. Returns the place's name. Raises
+        `InvalidSettings`."""
+        nonlocal app
+        location = _location(form)
+        with folder_lock(data_dir):
+            save_settings(settings_file, replace(_current(settings_file), location=location))
+            app = build_app(data_dir)
+        return form.get("label", "").strip() or location.timezone
+
 
     @web.get("/", defaults={"day": None})
     @web.get("/day/<date:day>")
@@ -603,6 +631,73 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
             flash(key_check)
         return redirect(url_for("settings"))
 
+    @web.get("/settings/place")
+    def find_place() -> str:
+        city = request.args.get("city", "").strip()
+        places, error = _places(app, city)
+        return render_template("place.html", page="settings", city=city, places=places, error=error)
+
+    @web.post("/settings/place")
+    def use_place() -> Response:
+        try:
+            name = save_place(request.form)
+        except InvalidSettings as error:
+            flash(_refusal(error))
+            return redirect(url_for("find_place"))
+        flash(f"Your place is now {name}. Today's outfits keep the weather they were curated with.")
+        return redirect(url_for("settings"))
+
+    @web.get("/setup")
+    def setup() -> Response | str:
+        """The step a new data folder still needs: its place until there are settings, then
+        its first clothes. The search for a place runs outside the lock."""
+        with folder_lock(data_dir):
+            step = _due_step(settings_file, app)
+        if step is None:
+            return redirect(url_for("today"))
+        if step is Step.CLOTHES:
+            return _setup_page(step)
+        city = request.args.get("city", "").strip()
+        places, error = _places(app, city)
+        return _setup_page(step, city=city, places=places, error=error)
+
+    @web.post("/setup/place")
+    def setup_place() -> Response:
+        try:
+            name = save_place(request.form)
+        except InvalidSettings as error:
+            flash(_refusal(error))
+            return redirect(url_for("setup"))
+        flash(f"Your place is now {name}.")
+        return redirect(url_for("setup_pictures"))
+
+    @web.post("/setup/skip")
+    @locked
+    def skip_place() -> Response:
+        """Saves the default settings, which have no place, so the setup moves on."""
+        if not settings_file.exists():
+            save_settings(settings_file, Settings())
+        return redirect(url_for("setup_pictures"))
+
+    @web.get("/setup/pictures")
+    @locked
+    def setup_pictures() -> str:
+        return _setup_page(Step.PICTURES, key=secret_state(data_dir, BFL_API_KEY))
+
+    @web.post("/setup/pictures")
+    def save_key() -> Response:
+        """Saves the BFL key, after asking BFL about it outside the lock, as Settings does."""
+        nonlocal app
+        key = request.form.get("bfl_api_key", "").strip()
+        if key:
+            check = _key_check(key, _current(settings_file))
+            with folder_lock(data_dir):
+                store_secret(data_dir, BFL_API_KEY, key)
+                app = build_app(data_dir)
+            flash("Saved your BFL API key.")
+            flash(check)
+        return redirect(url_for("setup"))
+
     @web.get("/login")
     def login() -> Response | str:
         if not password or session.get("signed_in"):
@@ -693,6 +788,48 @@ def _followed_link() -> bool:
 def _again() -> str | None:
     """Where to try a refused request again: the same page, or nowhere for a form sent."""
     return request.full_path.removesuffix("?") if request.method == "GET" else None
+
+
+def _due_step(settings_file: Path, app: App) -> Step | None:
+    """The setup step the data folder still needs, if any: a folder without settings needs
+    its place, and a wardrobe without an item its first clothes."""
+    if not settings_file.exists():
+        return Step.PLACE
+    if not app.wardrobe.active_items():
+        return Step.CLOTHES
+    return None
+
+
+def _setup_page(step: Step, **context: object) -> str:
+    steps = list(Step)
+    return render_template(
+        "setup.html",
+        page="setup",
+        Step=Step,
+        steps=steps,
+        step=step,
+        done=steps[: steps.index(step)],
+        **context,
+    )
+
+
+def _places(app: App, city: str) -> tuple[list[Place], str | None]:
+    """The places called `city`, or why the search failed."""
+    if not city:
+        return [], None
+    try:
+        return app.places.find(city), None
+    except SourceUnavailable as error:
+        return [], f"The city search failed: {error}."
+
+
+def _location(form: Mapping[str, str]) -> Location:
+    try:
+        latitude = float(form.get("latitude", ""))
+        longitude = float(form.get("longitude", ""))
+    except ValueError:
+        raise InvalidSettings("the place has no coordinates") from None
+    return Location(latitude, longitude, form.get("timezone", ""))
 
 
 def _start_renders(app: App, day: date) -> None:

@@ -35,7 +35,11 @@
 </fieldset>
 <fieldset>
 <legend>Where you are</legend>
-<small>The weather is forecast for this place, and today is its date. Leave all three empty for no forecast.</small>
+<small>The weather is forecast for this place, and today is its date. Find your city, or type its coordinates; leave all three empty for no forecast.</small>
+<div class="field">
+<label for="city">City</label>
+<div class="search-row"><input id="city" name="city" type="search" form="find-place" required autocomplete="off" spellcheck="false"><button class="button" form="find-place">Find</button></div>
+</div>
 {% for r in sections.location %}{{ row(r) }}{% endfor %}
 </fieldset>
 <details>
@@ -67,6 +71,7 @@
 <a href="{{ url_for('day_page') }}">Cancel</a>
 </div>
 </form>
+<form id="find-place" method="get" action="{{ url_for('find_place') }}"></form>
 {% if asks_password %}<form method="post" action="{{ url_for('sign_out') }}"><button class="text-button">Sign out</button></form>{% endif %}
 </div>
 {% endblock %}

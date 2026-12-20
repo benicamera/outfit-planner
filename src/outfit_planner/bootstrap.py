@@ -15,6 +15,7 @@ from outfit_planner.adapters.outbound.clock import SystemClock
 from outfit_planner.adapters.outbound.imaging.bfl_flux import BflFluxImageGenerator, BflSettings
 from outfit_planner.adapters.outbound.imaging.unavailable import NoImageGenerator
 from outfit_planner.adapters.outbound.persistence.json_files import (
+    JsonCosts,
     JsonRenders,
     JsonSuggestions,
     JsonWardrobe,
@@ -25,7 +26,12 @@ from outfit_planner.adapters.outbound.storage.files import (
     FileUserPhoto,
     write_atomically,
 )
-from outfit_planner.adapters.outbound.weather.open_meteo import NoWeather, OpenMeteoWeather
+from outfit_planner.adapters.outbound.weather.open_meteo import (
+    PLACES_URL,
+    NoWeather,
+    OpenMeteoPlaces,
+    OpenMeteoWeather,
+)
 from outfit_planner.application.curate_day import CurateDay
 from outfit_planner.application.day_view import GetDaySupply, GetDayView
 from outfit_planner.application.history import GetHistory
@@ -34,6 +40,7 @@ from outfit_planner.application.ports import (
     Clock,
     ItemPhotoStore,
     OutfitImageGenerator,
+    PlaceFinder,
     Renders,
     SuggestionRepository,
     WardrobeRepository,
@@ -64,6 +71,8 @@ API_KEY_VARIABLE = "BFL_API_KEY"
 API_KEY_FILE = "bfl_api_key"
 CALENDAR_URL_VARIABLE = "OUTFIT_PLANNER_CALENDAR_URL"
 CALENDAR_URL_FILE = "calendar_url"
+PLACES_URL_VARIABLE = "OUTFIT_PLANNER_GEOCODING_URL"
+"""Sends the city search to another Open-Meteo geocoding server, such as a local stand-in."""
 
 
 @dataclass(frozen=True)
@@ -116,14 +125,16 @@ class App:
     wardrobe: WardrobeRepository
     suggestions: SuggestionRepository
     weather: WeatherProvider
+    places: PlaceFinder
     clock: Clock
 
 
 def build_app(data_dir: Path) -> App:
     """Wires the app over a data folder: `settings.json`, `wardrobe.json`, `days/`, `photos/`,
     `user/` (the photo of the user that outfit images show), `images/` (the generated
-    images), `renders.json` (the renders under way and the ones that failed) and,
-    optionally, the secrets `bfl_api_key` and `calendar_url`."""
+    images), `renders.json` (the renders under way and the ones that failed), `costs.json`
+    (what each started render cost) and, optionally, the secrets `bfl_api_key` and
+    `calendar_url`."""
     settings_file = data_dir / "settings.json"
     settings = load_settings(settings_file) if settings_file.exists() else Settings()
     location = settings.location
@@ -164,7 +175,16 @@ def build_app(data_dir: Path) -> App:
         wash_item=WashItem(wardrobe),
         set_user_photo=SetUserPhoto(user_photo),
         plan_day_renders=plan,
-        render_day_images=RenderDayImages(plan, photos, generator, images, renders, clock),
+        render_day_images=RenderDayImages(
+            plan,
+            photos,
+            generator,
+            images,
+            renders,
+            clock,
+            JsonCosts(data_dir / "costs.json"),
+            daily_budget=settings.imaging.daily_budget_credits,
+        ),
         collect_images=CollectImages(
             generator,
             images,
@@ -184,6 +204,7 @@ def build_app(data_dir: Path) -> App:
         wardrobe=wardrobe,
         suggestions=suggestions,
         weather=weather,
+        places=OpenMeteoPlaces(os.environ.get(PLACES_URL_VARIABLE) or PLACES_URL),
         clock=clock,
     )
 

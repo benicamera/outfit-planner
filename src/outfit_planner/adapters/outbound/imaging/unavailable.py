@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from outfit_planner.application.ports import Image, ImageGenerationFailed, RenderJob
+from outfit_planner.application.ports import Image, ImageGenerationFailed, RenderJob, Submission
 from outfit_planner.domain.wardrobe import ClothingItem, DressCode
 
 
@@ -19,7 +19,7 @@ class NoImageGenerator:
         items: Sequence[tuple[ClothingItem, Image]],
         occasion: DressCode | None = None,
         person: Image | None = None,
-    ) -> RenderJob:
+    ) -> Submission:
         raise ImageGenerationFailed(self.reason)
 
     def check(self, job: RenderJob) -> Image | None:

@@ -261,6 +261,25 @@ def test_a_picture_being_drawn_appears_once_it_is_stored(data: Path, desktop: Pa
             assert len(bfl.submitted) == 3
 
 
+def test_reloading_today_does_not_submit_a_moderated_picture_again(
+    data: Path, desktop: Page
+) -> None:
+    with running() as bfl:
+        bfl.statuses = ["Content Moderated"]
+        (data / "settings.json").write_text(json.dumps({"imaging": {"endpoint": bfl.base_url}}))
+        with serving(data, BFL_API_KEY=API_KEY, no_proxy="*") as site:
+            desktop.clock.install()
+            desktop.goto(site)
+            desktop.clock.run_for(10_000)
+            expect(desktop.locator('.art[data-state="rendering"]')).to_have_count(0)
+
+            for _ in range(6):
+                desktop.reload()
+
+            expect(shown(desktop).get_by_text("Your picture could not be drawn.")).to_be_visible()
+            assert len(bfl.submitted) == 3
+
+
 def lose_a_photo(data: Path) -> int:
     """Curates today and deletes the photo of an item that only one outfit has. Returns the
     number of that outfit."""

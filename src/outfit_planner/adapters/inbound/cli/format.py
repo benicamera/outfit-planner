@@ -11,9 +11,15 @@ from outfit_planner.domain.context import Appointment, DailyWeather
 from outfit_planner.domain.outfit import Outfit
 from outfit_planner.domain.suggestion import OUTFITS_PER_ROUND, DailySuggestion
 from outfit_planner.domain.supply import Supply
-from outfit_planner.domain.wardrobe import ClothingItem, ItemId
+from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode, ItemId
 
 SHORT_ID = 8
+CATEGORY_WIDTH = max(len(category.value) for category in Category)
+
+
+def dress_code_name(code: DressCode) -> str:
+    """The dress code as the command line spells it, with a hyphen like `one-piece`."""
+    return code.name.lower().replace("_", "-")
 
 
 def format_day(day: DailySuggestion, items: Mapping[ItemId, ClothingItem]) -> str:
@@ -71,8 +77,15 @@ def format_outfit(outfit: Outfit, items: Mapping[ItemId, ClothingItem]) -> str:
     return ", ".join(item.details.name for item in worn)
 
 
-def format_item(item: ClothingItem) -> str:
-    details = item.details
-    codes = ", ".join(code.name.lower() for code in sorted(details.dress_codes))
-    short = item.id[:SHORT_ID]
-    return f"{short}  {item.category.value:<9}  {details.name}  warmth {details.warmth}  {codes}"
+def format_items(items: Sequence[ClothingItem]) -> str:
+    """One line per item, in columns: short id, category, name, warmth and dress codes."""
+    width = max((len(item.details.name) for item in items), default=0)
+    lines: list[str] = []
+    for item in items:
+        details = item.details
+        codes = ", ".join(dress_code_name(code) for code in sorted(details.dress_codes))
+        lines.append(
+            f"{item.id[:SHORT_ID]}  {item.category.value:<{CATEGORY_WIDTH}}  "
+            f"{details.name:<{width}}  warmth {details.warmth}  {codes}"
+        )
+    return "\n".join(lines)

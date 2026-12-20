@@ -1,10 +1,12 @@
-"""How the web UI words dates, the weather, appointments, items and what to add to them."""
+"""How the web UI words dates, the weather, appointments, places, items and what to add to
+them."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from datetime import date, timedelta
 
+from outfit_planner.application.ports import Place
 from outfit_planner.domain.context import Appointment, DailyWeather
 from outfit_planner.domain.suggestion import OUTFITS_PER_ROUND
 from outfit_planner.domain.supply import WEARABLE, Supply, ToAdd
@@ -149,3 +151,16 @@ def _appointment(appointment: Appointment) -> str:
     if appointment.dress_code is not None:
         text += f", which asks for {dress_code_name(appointment.dress_code)}"
     return text + "."
+
+
+def place_name(place: Place) -> str:
+    """The place with its region and country, each named once: "Paris, Texas, United States",
+    but "Berlin, Germany"."""
+    parts = (place.name, place.region, place.country)
+    return ", ".join(dict.fromkeys(part for part in parts if part))
+
+
+def place_area(place: Place) -> str:
+    """Where the place lies, without its own name, and its time zone."""
+    area = place_name(place).removeprefix(place.name).removeprefix(", ")
+    return f"{area} · {place.timezone}" if area else place.timezone

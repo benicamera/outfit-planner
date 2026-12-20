@@ -31,7 +31,7 @@ class ImageState(Enum):
     READY = "ready"
     RENDERING = "rendering"
     FAILED = "failed"
-    """The last render ended without an image; the next render run starts it again."""
+    """The last render ended without an image; the next render run may start it again."""
     WAITING = "waiting"
     """No render under way and none failed: none started yet, or no image generator."""
 
