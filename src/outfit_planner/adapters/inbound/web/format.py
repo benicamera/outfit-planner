@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from datetime import date
+from datetime import date, timedelta
 
 from outfit_planner.domain.context import Appointment, DailyWeather
 from outfit_planner.domain.wardrobe import MAX_WARMTH, ClothingItem, DressCode
 
+ONE_DAY = timedelta(days=1)
 RAIN_WORTH_SAYING = 20
 RAIN_LIKELY = 50
 
@@ -18,6 +19,17 @@ def long_date(day: date) -> str:
 
 def short_date(day: date) -> str:
     return f"{day:%a} {day.day} {day:%b}"
+
+
+def day_title(day: date, today: date) -> str:
+    """The long date, with the year when it is not this year's."""
+    return long_date(day) if day.year == today.year else f"{long_date(day)} {day.year}"
+
+
+def when(day: date, today: date) -> str:
+    """The day as a sentence ends with it: today, yesterday, or on Monday 1 June."""
+    names = {today: "today", today + ONE_DAY: "tomorrow", today - ONE_DAY: "yesterday"}
+    return names.get(day) or f"on {day_title(day, today)}"
 
 
 def weather_sentence(weather: DailyWeather | None) -> str:

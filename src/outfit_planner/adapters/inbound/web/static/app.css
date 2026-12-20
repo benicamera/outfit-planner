@@ -120,6 +120,7 @@ main { max-width: 1184px; margin: 0 auto; padding: 28px 48px 48px; }
   letter-spacing: -0.01em;
 }
 .weather { font-size: 18px; }
+.past { font-size: 15px; font-weight: 600; }
 .agenda { font-size: 15px; color: #555555; }
 
 .feed { display: contents; }
@@ -303,10 +304,35 @@ textarea { min-height: 88px; resize: vertical; }
   padding: 16px 0;
   border-bottom: 1px solid #00000033;
 }
-.earlier .photos { grid-template-columns: repeat(2, 44px); gap: 6px; flex: none; }
-.earlier .photos img { width: 44px; height: 44px; }
+.earlier .art { width: 84px; flex: none; }
+.earlier .placeholder { gap: 0; padding: 0; }
+.earlier .photos { grid-template-columns: repeat(2, 26px); gap: 4px; }
+.earlier .photos img { width: 26px; height: 26px; border-radius: 3px; }
 .earlier-text { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
 .earlier-text p { font-size: 18px; }
+.earlier-text .marker { min-height: 44px; font-size: 16px; }
+
+.jump { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+input[type="date"] {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid #000000;
+  border-radius: 4px;
+  background: #FFFFFF;
+  font-size: 16px;
+}
+.history { list-style: none; padding: 0; border-top: 1px solid #00000033; }
+.history a {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px 0;
+  border-bottom: 1px solid #00000033;
+  text-decoration: none;
+}
+.history-day { font-size: 18px; font-weight: 700; }
+.history-worn { font-size: 15px; color: #555555; }
+.history a:hover .history-day { text-decoration: underline; }
 
 .field small, fieldset > small { color: #555555; font-size: 14px; }
 .current-photo {
@@ -475,6 +501,7 @@ textarea { min-height: 88px; resize: vertical; }
     font-size: 22px;
     line-height: 1.15;
   }
+  .overlay-links { display: flex; gap: 8px; }
   .overlay-row a {
     display: inline-flex;
     align-items: center;

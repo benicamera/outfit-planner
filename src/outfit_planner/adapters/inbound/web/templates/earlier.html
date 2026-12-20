@@ -1,27 +1,30 @@
 {% extends "base.html" %}
+{% from "outfit.html" import art with context %}
 {% block title %}Earlier outfits{% endblock %}
 {% block main %}
+{% set on_day = view.day|when(today) %}
 <div class="page">
-<h1>Earlier outfits today</h1>
-<p class="lead">You asked for new outfits after these. You can still wear one of them.</p>
+<h1>Earlier outfits {{ on_day }}</h1>
+<p class="lead">You asked for new outfits after these. You can still mark one as worn.</p>
 {% if view.earlier %}
 <ul class="earlier">
-{% for items in view.earlier %}
+{% for outfit in view.earlier %}
 <li>
-<div class="photos">{% for item in items[:4] %}<img src="{{ url_for('photo', ref=item.photo) }}" alt="">{% endfor %}</div>
+{{ art(outfit, caption=false) }}
 <div class="earlier-text">
-<p>{{ items|names }}</p>
-<form method="post" action="{{ url_for('record_wore') }}">
-{% for item in items %}<input type="hidden" name="item" value="{{ item.id }}">{% endfor %}
-<button class="text-button">Wear this</button>
-</form>
+<p>{{ outfit.items|names }}</p>
+{% if outfit.worn %}<p class="marker"><span class="dot" aria-hidden="true"></span>Worn {{ on_day }}</p>
+{% else %}<form method="post" action="{{ url_for('record_wore', day=view.day) }}">
+{% for item in outfit.items %}<input type="hidden" name="item" value="{{ item.id }}">{% endfor %}
+<button class="text-button">{% if view.day < today %}I wore this{% else %}Wear this{% endif %}</button>
+</form>{% endif %}
 </div>
 </li>
 {% endfor %}
 </ul>
 {% else %}
-<p>There are no earlier outfits today.</p>
+<p>There are no earlier outfits {{ on_day }}.</p>
 {% endif %}
-<p><a href="{{ url_for('today') }}">Back to today</a></p>
+<p><a href="{{ day_url(view.day) }}">Back to {% if view.day == today %}today{% else %}{{ view.day|day_title(today) }}{% endif %}</a></p>
 </div>
 {% endblock %}

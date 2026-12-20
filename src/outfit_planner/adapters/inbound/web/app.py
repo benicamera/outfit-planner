@@ -15,7 +15,7 @@ import re
 import secrets
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -33,10 +33,12 @@ from flask import (
 from werkzeug import Response
 from werkzeug.datastructures import FileStorage, MultiDict
 from werkzeug.exceptions import InternalServerError
+from werkzeug.routing import BaseConverter, ValidationError
 from werkzeug.serving import run_simple
 
 from outfit_planner.adapters.inbound.web.format import (
     appointments_sentence,
+    day_title,
     dress_code_name,
     item_meta,
     long_date,
@@ -45,6 +47,7 @@ from outfit_planner.adapters.inbound.web.format import (
     wardrobe_count,
     weather_sentence,
     weather_short,
+    when,
 )
 from outfit_planner.adapters.inbound.web.settings_form import in_labels, raw_of, sections, values_of
 from outfit_planner.adapters.outbound.imaging.shrink import (
@@ -84,6 +87,7 @@ from outfit_planner.domain.errors import (
     ItemNotFound,
     NotEnoughOutfits,
     NothingToUndo,
+    PastDay,
 )
 from outfit_planner.domain.outfit import OutfitKey
 from outfit_planner.domain.wardrobe import (
@@ -125,7 +129,8 @@ REFUSALS: dict[type[DomainError], str] = {
     AlreadyWorn: "You have worn an outfit today, so today's outfits stay as they are.",
     NothingToUndo: "There is nothing to undo.",
     NotEnoughOutfits: "Your wardrobe has no three new outfits left for today.",
-    DayNotFound: "Today's outfits are not ready yet. Open Today first.",
+    DayNotFound: "That day has no outfits yet. Open its page first.",
+    PastDay: "That day is over, so it gets no new outfits.",
     ItemNotFound: "An item you picked is not in your wardrobe.",
 }
 """Refusals whose domain message is not meant for the user; the rest are shown as they are."""
@@ -153,6 +158,21 @@ several items."""
 
 class FormError(Exception):
     """A form field that names nothing usable."""
+
+
+class DateConverter(BaseConverter):
+    """A day in an address, written as 2026-12-17; anything else is not found."""
+
+    regex = r"\d{4}-\d{2}-\d{2}"
+
+    def to_python(self, value: str) -> date:
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            raise ValidationError from None
+
+    def to_url(self, value: date) -> str:
+        return value.isoformat()
 
 
 PLAIN = "message"
@@ -222,8 +242,10 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
     web.secret_key = secrets.token_bytes(32)
     web.config["SESSION_COOKIE_SAMESITE"] = "Lax"
     web.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD
+    web.url_map.converters["date"] = DateConverter
     for each in (
         appointments_sentence,
+        day_title,
         dress_code_name,
         item_meta,
         long_date,
@@ -232,16 +254,20 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
         wardrobe_count,
         weather_sentence,
         weather_short,
+        when,
     ):
         web.add_template_filter(each)
 
     @web.context_processor
     def shared() -> dict[str, object]:
+        today = app.clock.today()
         return {
             "ImageState": ImageState,
             "renders_images": app.renders_images,
             "asks_password": bool(password),
             "notices": _notices,
+            "today": today,
+            "day_url": functools.partial(_day_url, today=today),
         }
 
     @web.before_request
@@ -301,62 +327,81 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
 
         return run
 
-    @web.get("/")
+    @web.get("/", defaults={"day": None})
+    @web.get("/day/<date:day>")
     @locked
-    def today() -> str:
-        day = app.clock.today()
+    def day_page(day: date | None) -> Response | str:
+        """One day's outfits: today's at `/`, any other day's at `/day/<date>`, and `/?date=`
+        opens the day it names. Today and later days are curated when first opened and
+        their pictures started; a past day shows what it has, and starts nothing."""
+        today = app.clock.today()
+        if day is None:
+            if asked := request.args.get("date"):
+                return redirect(_day_url(_date(asked), today))
+            day = today
         try:
             app.curate_day(day)
         except NotEnoughOutfits:
             return render_template("too_few_items.html", page="today")
-        _start_renders(app, day)
+        except PastDay:
+            return render_template("no_day.html", page="history", day=day)
+        if day >= today:
+            _start_renders(app, day)
         view = app.day_view(day)
         shown = _shown(view, request.args.get("outfit", ""))
-        return render_template("today.html", page="today", view=view, shown=shown)
+        return render_template(
+            "today.html",
+            page="today" if day >= today else "history",
+            view=view,
+            shown=shown,
+            past=day < today,
+            tomorrow=today + timedelta(days=1),
+        )
 
-    @web.post("/wear/<int:number>")
+    @web.post("/day/<date:day>/wear/<int:number>")
     @locked
-    def wear(number: int) -> Response:
+    def wear(day: date, number: int) -> Response:
         try:
-            app.choose_outfit(app.clock.today(), number - 1)
+            app.choose_outfit(day, number - 1)
         except DomainError as error:
             flash(_refusal(error))
         else:
+            today = app.clock.today()
+            done = "You wore" if day < today else "You are wearing"
             _undoable(
-                f"You are wearing outfit {number} today.", url_for("undo_choice", outfit=number)
+                f"{done} outfit {number} {when(day, today)}.",
+                url_for("undo_choice", day=day, outfit=number),
             )
-        return _today_at(number)
+        return _day_at(app, day, number)
 
-    @web.post("/undo/choice")
+    @web.post("/day/<date:day>/undo/choice")
     @locked
-    def undo_choice() -> Response:
-        """Forgets what was worn today. Sent from the notice after a choice, it returns to the
-        outfit that was chosen."""
+    def undo_choice(day: date) -> Response:
+        """Forgets what was worn on the day. Sent from the notice after a choice, it returns to
+        the outfit that was chosen."""
         try:
-            app.undo_choice(app.clock.today())
+            app.undo_choice(day)
         except DomainError as error:
             flash(_refusal(error))
         else:
-            flash("Nothing is marked as worn today.")
-        return _today_at(request.args.get("outfit", type=int))
+            flash(f"Nothing is marked as worn {when(day, app.clock.today())}.")
+        return _day_at(app, day, request.args.get("outfit", type=int))
 
-    @web.post("/reroll")
+    @web.post("/day/<date:day>/reroll")
     @locked
-    def reroll() -> Response:
-        day = app.clock.today()
+    def reroll(day: date) -> Response:
         try:
             app.reroll_day(day)
         except DomainError as error:
             flash(_refusal(error))
         else:
-            _undoable("Here are three new outfits.", url_for("undo_reroll"))
+            _undoable("Here are three new outfits.", url_for("undo_reroll", day=day))
             _start_renders(app, day)
-        return redirect(url_for("today"))
+        return _day_at(app, day, None)
 
-    @web.post("/undo/reroll")
+    @web.post("/day/<date:day>/undo/reroll")
     @locked
-    def undo_reroll() -> Response:
-        day = app.clock.today()
+    def undo_reroll(day: date) -> Response:
         try:
             app.undo_reroll(day)
         except DomainError as error:
@@ -364,36 +409,45 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
         else:
             flash("The outfits from before are back.")
             _start_renders(app, day)
-        return redirect(url_for("today"))
+        return _day_at(app, day, None)
 
-    @web.get("/wore")
+    @web.get("/day/<date:day>/wore")
     @locked
-    def wore() -> str:
-        suggestion = app.suggestions.get(app.clock.today())
+    def wore(day: date) -> str:
+        suggestion = app.suggestions.get(day)
         worn = suggestion.worn if suggestion else None
-        return _wore_form(app, set(worn.item_ids) if worn else set())
+        return _wore_form(app, day, set(worn.item_ids) if worn else set())
 
-    @web.post("/wore")
+    @web.post("/day/<date:day>/wore")
     @locked
-    def record_wore() -> Response | tuple[str, int]:
-        day = app.clock.today()
+    def record_wore(day: date) -> Response | tuple[str, int]:
         item_ids = [ItemId(value) for value in request.form.getlist("item") if value]
         try:
             app.curate_day(day)
             app.record_worn_outfit(day, item_ids)
         except DomainError as error:
-            return _wore_form(app, set(item_ids), _refusal(error)), 400
-        _undoable("Saved what you wore today.", url_for("undo_choice"))
-        return redirect(url_for("today"))
+            return _wore_form(app, day, set(item_ids), _refusal(error)), 400
+        _undoable(
+            f"Saved what you wore {when(day, app.clock.today())}.",
+            url_for("undo_choice", day=day),
+        )
+        return _day_at(app, day, None)
 
-    @web.get("/earlier")
+    @web.get("/day/<date:day>/earlier")
     @locked
-    def earlier() -> Response | str:
+    def earlier(day: date) -> Response | str:
         try:
-            view = app.day_view(app.clock.today())
+            view = app.day_view(day)
         except DayNotFound:
-            return redirect(url_for("today"))
-        return render_template("earlier.html", page="today", view=view)
+            return _day_at(app, day, None)
+        page = "today" if day >= app.clock.today() else "history"
+        return render_template("earlier.html", page=page, view=view)
+
+    @web.get("/history")
+    @locked
+    def history() -> str:
+        entries = app.history(app.clock.today())
+        return render_template("history.html", page="history", entries=entries)
 
     @web.get("/wardrobe")
     @locked
@@ -555,14 +609,15 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
         session.clear()
         return redirect(url_for("login"))
 
-    @web.get("/images/status")
+    @web.get("/day/<date:day>/images/status")
     @locked
-    def image_states() -> dict[str, str]:
-        """Each of today's pictures as ready, rendering, failed or waiting, after storing those
-        that are done. The page asks while a picture is being drawn; nothing here waits."""
+    def image_states(day: date) -> dict[str, str]:
+        """Each of the day's pictures as ready, rendering, failed or waiting, after storing
+        those that are done. Its page asks while a picture is being drawn; nothing here
+        waits."""
         app.collect_images()
         try:
-            view = app.day_view(app.clock.today())
+            view = app.day_view(day)
         except DayNotFound:
             return {}
         return {outfit.key: outfit.image.value for outfit in view.outfits}
@@ -605,7 +660,7 @@ def _ip_address(name: str) -> bool:
 
 
 def _local(target: str) -> str:
-    return target if LOCAL_PATH.fullmatch(target) else url_for("today")
+    return target if LOCAL_PATH.fullmatch(target) else url_for("day_page")
 
 
 def _followed_link() -> bool:
@@ -660,11 +715,24 @@ def _notices() -> list[Notice]:
     ]
 
 
-def _today_at(number: int | None) -> Response:
-    """Today, showing outfit `number` when one is given, so a phone stays on that outfit."""
-    if number is None:
-        return redirect(url_for("today"))
-    return redirect(url_for("today", outfit=number, _anchor=f"outfit-{number}"))
+def _day_url(day: date, today: date, outfit: int | None = None, anchor: str | None = None) -> str:
+    """The page of `day`, showing `outfit`. Today's is `/`, so it keeps one address."""
+    return url_for("day_page", day=None if day == today else day, outfit=outfit, _anchor=anchor)
+
+
+def _day_at(app: App, day: date, number: int | None) -> Response:
+    """The day's page, showing outfit `number` when one is given, so a phone stays on that
+    outfit."""
+    anchor = None if number is None else f"outfit-{number}"
+    return redirect(_day_url(day, app.clock.today(), number, anchor))
+
+
+def _date(text: str) -> date:
+    """The day a query names, or not found."""
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        abort(404)
 
 
 def _refusal(error: DomainError) -> str:
@@ -675,14 +743,17 @@ def _refusal(error: DomainError) -> str:
     return text[:1].upper() + text[1:] + "."
 
 
-def _wore_form(app: App, selected: set[ItemId], error: str | None = None) -> str:
+def _wore_form(app: App, day: date, selected: set[ItemId], error: str | None = None) -> str:
     active = sorted(app.wardrobe.active_items(), key=item_order)
     fields = [
         (label, items, several)
         for category, label, several in WORN_FIELDS
         if (items := [item for item in active if item.category == category])
     ]
-    return render_template("wore.html", page="today", fields=fields, selected=selected, error=error)
+    page = "today" if day >= app.clock.today() else "history"
+    return render_template(
+        "wore.html", page=page, day=day, fields=fields, selected=selected, error=error
+    )
 
 
 def _current(settings_file: Path) -> Settings:

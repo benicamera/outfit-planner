@@ -170,7 +170,8 @@ def test_earlier_rounds_are_listed_latest_first() -> None:
         ["sweater", "jeans", "sneakers"],
         ["dress", "coat", "sneakers"],
     ]
-    assert [names(outfit) for outfit in view.earlier] == [
+    assert [outfit.number for outfit in view.earlier] == [1, 2, 3] * 2
+    assert [names(outfit.items) for outfit in view.earlier] == [
         ["tee", "shorts", "boots"],
         ["sweater", "shorts", "sneakers"],
         ["dress", "coat", "boots"],
@@ -189,6 +190,21 @@ def test_an_earlier_outfit_worn_again_counts_as_worn_elsewhere() -> None:
 
     assert view.worn_elsewhere is not None
     assert names(view.worn_elsewhere) == ["dress", "sneakers"]
+    assert [outfit.worn for outfit in view.earlier] == [False, False, True]
+
+
+def test_an_earlier_outfit_keeps_the_picture_drawn_while_it_was_shown() -> None:
+    world = World()
+    world.start_renders()
+    world.collect()
+    drawn = [outfit.key for outfit in world.view().outfits]
+    RerollDay(world.wardrobe, world.suggestions, world.curator, world.clock)(DAY)
+
+    view = world.view()
+
+    assert [outfit.key for outfit in view.earlier] == drawn
+    assert [outfit.image for outfit in view.earlier] == [ImageState.READY] * 3
+    assert [outfit.image for outfit in view.outfits] == [ImageState.WAITING] * 3
 
 
 def test_a_day_that_was_not_curated_has_no_view() -> None:

@@ -217,7 +217,8 @@ Use cases, one class each, with their dependencies passed in at construction:
 | SetUserPhoto | photo → its hash | Sets the photo of the user that outfit images show wearing each outfit. |
 | WashItem | item id, date → item | Washes the item by hand on that day. It is in the wash from that day for its cycle's days. An item without a wash cycle cannot be washed. |
 | GetOutfitImage | outfit key → image or nothing | For the UI to show an image or a placeholder. |
-| GetDayView | date → the day's view | Read-only, for the UI, so routes do no joining. Each outfit of the current round with its items, image key, image state (ready, rendering, failed, or waiting for a render) and whether it is worn; an outfit worn that was not one of them; the weather, the appointments, the earlier rounds and whether a re-roll is allowed. Fails if the day was not curated. |
+| GetDayView | date → the day's view | Read-only, for the UI, so routes do no joining. Each outfit of the current round with its items, image key, image state (ready, rendering, failed, or waiting for a render) and whether it is worn; an outfit worn that was not one of them; the weather, the appointments, the earlier rounds (each outfit with its image key in the day's scene and its image state, so a picture drawn while its round was current still shows) and whether a re-roll is allowed. Fails if the day was not curated. |
+| GetHistory | date → the saved days before it | Read-only, for the History page. The latest day first, each with the items worn on it (retired ones included), or none. |
 | GetWardrobeView | date → the active items with their wash state | Read-only. The active items in category order, each with the last day it is in the wash. That day comes from asking `CurationContext.available` day by day, so the wash rules stay in the domain. |
 
 ## 6. Adapters and composition root
@@ -226,10 +227,11 @@ Use cases, one class each, with their dependencies passed in at construction:
 src/outfit_planner/
   domain/            wardrobe.py outfit.py context.py suggestion.py curation.py errors.py
   application/       ports.py curate_day.py reroll_day.py render_day_images.py wear.py wardrobe.py day_view.py
+                     history.py
   adapters/
     inbound/
       cli/           the `outfit-planner` command: today, reroll, choose, wore, undo (choice or reroll), weather, items (`--retired` for the retired ones), add, edit, retire, unretire, wash, me, render, collect, images, schedule (schedule.py prints the OS scheduler entries)
-      web/           the Flask app (app.py; `outfit-planner serve`): Today (wear, re-roll, earlier rounds, record another outfit; the notice after a choice, a re-roll or a retire has an Undo button), Wardrobe (filter, add with a photo upload, edit with an optional new photo, wash, retire, and a Retired filter to restore retired items), Settings (the settings file and the secrets; `settings_form.py` maps the form to the raw settings object that `parse_settings` validates, secrets are write-only), images and photos by key, and the image states for the page's polling; Jinja templates, static CSS and JS, the self-hosted Archivo font
+      web/           the Flask app (app.py; `outfit-planner serve`): the day page, Today at `/` and any other day at `/day/<date>` (wear, re-roll, earlier rounds, record another outfit; the notice after a choice, a re-roll or a retire has an Undo button; a past day offers no re-roll and starts no pictures, but its choice can be changed; Today links to tomorrow), History (the past days with what was worn, and a date field that opens any day), Wardrobe (filter, add with a photo upload, edit with an optional new photo, wash, retire, and a Retired filter to restore retired items), Settings (the settings file and the secrets; `settings_form.py` maps the form to the raw settings object that `parse_settings` validates, secrets are write-only), images and photos by key, and the image states for the page's polling; Jinja templates, static CSS and JS, the self-hosted Archivo font
     outbound/
       persistence/   WardrobeRepository, SuggestionRepository, Renders as JSON files (wardrobe.json, days/YYYY-MM-DD.json, renders.json)
       weather/       Open-Meteo WeatherProvider; NoWeather when no location is set
@@ -251,7 +253,7 @@ tests/
 Flows:
 - **Daily job** (the OS scheduler, shortly before the user's morning): `outfit-planner render` runs `CurateDay`, then `RenderDayImages`, and exits as soon as the renders have started.
 - **Collector** (the OS scheduler, every minute or few): `outfit-planner collect` runs `CollectImages` and exits. With no render under way it reads one small file and stops.
-- **User opens today**: the route calls `CurateDay`, which is a fast read on a normal day and curates if the job did not run. It returns the day immediately and calls `RenderDayImages`, which only starts renders that are missing. Images are fetched by `OutfitKey`; the UI shows a placeholder until the collector has stored one. While a picture is being drawn, the page asks `/images/status` every ten seconds, at most 90 times; that route runs `CollectImages` once and answers each outfit's image state, so the open page shows pictures as they arrive.
+- **User opens today**: the route calls `CurateDay`, which is a fast read on a normal day and curates if the job did not run. It returns the day immediately and calls `RenderDayImages`, which only starts renders that are missing. Images are fetched by `OutfitKey`; the UI shows a placeholder until the collector has stored one. While a picture is being drawn, the page asks `/day/<date>/images/status` every ten seconds, at most 90 times; that route runs `CollectImages` once and answers each outfit's image state, so the open page shows pictures as they arrive.
 - **User wants three new outfits**: `RerollDay`, then `RenderDayImages`; the collector stores the images. Refused once something is worn.
 - **User picks an outfit**: `ChooseOutfit`. **User wore something else**: `RecordWornOutfit`. Either way, tomorrow's `CurateDay` sees `worn` through the suggestion repository. **User undoes**: `UndoChoice` or `UndoReroll`; undoing a retire is `UnretireItem`.
 

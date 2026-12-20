@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ day|day_title(today) }}{% endblock %}
+{% block main %}
+<div class="empty">
+<h1>{{ day|day_title(today) }}</h1>
+<p>This day has no outfits. Outfits are kept for the days you opened them, and a day that is over gets no new ones.</p>
+<p><a class="button" href="{{ url_for('history') }}">See your past days</a></p>
+</div>
+{% endblock %}

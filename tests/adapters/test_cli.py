@@ -72,7 +72,11 @@ class Today:
 @pytest.fixture
 def today(monkeypatch: pytest.MonkeyPatch) -> Today:
     pinned = Today(date.fromisoformat(DAY))
-    monkeypatch.setattr(SystemClock, "today", lambda _clock: pinned.day)
+
+    def today(_clock: SystemClock) -> date:
+        return pinned.day
+
+    monkeypatch.setattr(SystemClock, "today", today)
     return pinned
 
 

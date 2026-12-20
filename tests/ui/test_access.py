@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -41,7 +42,8 @@ def test_no_page_loads_anything_its_policy_refuses(site: str, desktop: Page) -> 
             errors.append(message.text)
 
     desktop.on("console", keep)
-    for path in ["/", "/wore", "/wardrobe", "/wardrobe/new", "/settings"]:
+    wore = f"/day/{date.today().isoformat()}/wore"
+    for path in ["/", wore, "/history", "/wardrobe", "/wardrobe/new", "/settings"]:
         desktop.goto(f"{site}{path}")
         desktop.wait_for_load_state("networkidle")
 

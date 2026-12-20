@@ -1,9 +1,11 @@
-// While a picture is being drawn, asks the server every ten seconds which of today's pictures
-// are ready and shows each one as it arrives. Without JavaScript a reload shows them, and
-// forms that ask for confirmation are sent without asking.
+// While a picture is being drawn, asks the server every ten seconds which of the day's
+// pictures are ready, at the address the page names in data-status, and shows each one as it
+// arrives. Without JavaScript a reload shows them, and forms that ask for confirmation are
+// sent without asking.
 (() => {
   const EVERY_MS = 10000;
   const MAX_CHECKS = 90;
+  const status = document.querySelector('[data-status]')?.dataset.status;
   let checks = 0;
 
   const rendering = () => document.querySelectorAll('.art[data-state="rendering"]');
@@ -26,7 +28,7 @@
   async function check() {
     checks += 1;
     try {
-      const response = await fetch('/images/status', { cache: 'no-store' });
+      const response = await fetch(status, { cache: 'no-store' });
       if (response.ok) {
         const states = await response.json();
         for (const art of rendering()) {
@@ -41,7 +43,7 @@
     if (rendering().length && checks < MAX_CHECKS) setTimeout(check, EVERY_MS);
   }
 
-  if (rendering().length) setTimeout(check, EVERY_MS);
+  if (status && rendering().length) setTimeout(check, EVERY_MS);
 
   // A form that cannot be undone, such as retiring an item, asks first.
   document.addEventListener('submit', (event) => {

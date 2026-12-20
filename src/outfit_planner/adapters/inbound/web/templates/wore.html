@@ -2,10 +2,10 @@
 {% block title %}What you wore{% endblock %}
 {% block main %}
 <div class="page">
-<h1>What did you wear today?</h1>
+<h1>What did you wear {{ day|when(today) }}?</h1>
 <p class="lead">Pick each item you wore. An outfit needs a top and a bottom, or a one-piece, and a pair of shoes.</p>
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-<form class="form" method="post" action="{{ url_for('record_wore') }}">
+<form class="form" method="post" action="{{ url_for('record_wore', day=day) }}">
 {% for label, items, several in fields %}
 {% if several %}
 <fieldset>
@@ -26,7 +26,7 @@
 {% endfor %}
 <div class="actions">
 <button class="button">Save what I wore</button>
-<a href="{{ url_for('today') }}">Cancel</a>
+<a href="{{ day_url(day) }}">Cancel</a>
 </div>
 </form>
 </div>
