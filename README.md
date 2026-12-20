@@ -45,7 +45,7 @@ The `outfit-planner` command keeps your data in `~/.outfit-planner`. To use anot
 Add each item with a photo, then ask for the day's outfits:
 
 ```bash
-uv run outfit-planner add "blue jeans" --category bottom --warmth 3 --dress-code casual --photo jeans.jpg
+uv run outfit-planner add "blue jeans" --category bottom --warmth 3 --dress-code casual smart-casual --photo jeans.jpg
 uv run outfit-planner items
 uv run outfit-planner today
 uv run outfit-planner choose 2

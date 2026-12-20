@@ -24,6 +24,7 @@ from outfit_planner.application.ports import (
     UserPhotoStore,
     WardrobeRepository,
 )
+from outfit_planner.application.wardrobe import item_order
 from outfit_planner.domain.curation import DEFAULT_SETTINGS, CurationSettings, required_dress_code
 from outfit_planner.domain.errors import DayNotFound
 from outfit_planner.domain.outfit import Outfit, OutfitKey, outfit_key
@@ -147,7 +148,10 @@ class RenderDayImages:
                 spent += outcome.credits or 0
                 started += 1
             else:
-                logger.warning("rendering outfit %s did not start: %s", render.key, outcome.detail)
+                names = ", ".join(
+                    item.details.name for item in sorted(render.items, key=item_order)
+                )
+                logger.warning("rendering %s did not start: %s", names, outcome.detail)
                 self.renders.put(render.key, outcome)
                 failures.append(outcome)
         return Started(started, failures)
@@ -220,7 +224,7 @@ class CollectImages:
                     self.renders.remove(key)
                     stored += 1
                 case RenderFailed() as failure:
-                    logger.warning("rendering outfit %s failed: %s", key, failure.detail)
+                    logger.warning("rendering an outfit failed: %s", failure.detail)
                     self.renders.put(key, failure)
                     failed += 1
                 case None:

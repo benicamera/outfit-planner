@@ -1,3 +1,4 @@
+import logging
 from datetime import date, timedelta
 
 import pytest
@@ -385,6 +386,22 @@ def test_a_failure_is_forgotten_after_a_day() -> None:
 
     assert set(kept) == {world.key(A), world.key(B), world.key(C)}
     assert set(world.renders.states) == {world.key(A), world.key(B)}
+
+
+def test_a_render_that_fails_is_logged_by_its_items_not_its_key(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    world = World()
+    world.generator.refused = {frozenset(C)}
+    world.generator.failing = {frozenset(B)}
+
+    with caplog.at_level(logging.WARNING):
+        world.render()
+
+    assert caplog.messages == [
+        "rendering dress, sneakers did not start: model refused",
+        "rendering an outfit failed: model unavailable",
+    ]
 
 
 def test_each_started_render_is_charged_to_the_ledger() -> None:
