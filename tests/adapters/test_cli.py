@@ -2,6 +2,7 @@ import json
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from importlib.metadata import version
 from pathlib import Path
 
 import cv2
@@ -68,7 +69,6 @@ def cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Cli:
 @pytest.fixture
 def ids(cli: Cli, tmp_path: Path) -> dict[str, str]:
     """Adds the wardrobe and returns each item's id by name."""
-    added: dict[str, str] = {}
     for number, (name, category, warmth, *flags) in enumerate(WARDROBE):
         photo = tmp_path / f"{name}.png"
         photo.write_bytes(_png(number))
@@ -77,8 +77,13 @@ def ids(cli: Cli, tmp_path: Path) -> dict[str, str]:
             "--photo", str(photo), *flags,
         )  # fmt: skip
         assert (result.code, result.err) == (0, "")
-        added[name] = result.out.strip()
-    return added
+    return _ids(tmp_path)
+
+
+def _ids(tmp_path: Path) -> dict[str, str]:
+    """Each active item's id by its name."""
+    items = build_app(tmp_path / "data").wardrobe.active_items()
+    return {item.details.name: item.id for item in items}
 
 
 def test_today_offers_three_outfits_from_the_wardrobe(cli: Cli, ids: dict[str, str]) -> None:
@@ -133,10 +138,11 @@ def test_another_worn_outfit_is_shown_by_its_item_prefixes(
 ) -> None:
     photo = tmp_path / "scarf.png"
     photo.write_bytes(PNG + b"scarf")
-    scarf = cli(
+    cli(
         "add", "scarf", "--category", "accessory", "--warmth", "3", "--dress-code", "casual",
         "--photo", str(photo),
-    ).out.strip()  # fmt: skip
+    )  # fmt: skip
+    scarf = _ids(tmp_path)["scarf"]
     cli("today", "--date", DAY)
 
     # The curator suggests no accessories, so with the scarf this outfit is never offered.
@@ -171,8 +177,76 @@ def test_a_retired_item_leaves_the_list(cli: Cli, ids: dict[str, str]) -> None:
     assert (result.code, result.out) == (0, "retired tee\n")
     listed = cli("items").out.splitlines()
     assert len(listed) == len(WARDROBE) - 1
-    assert f"{ids['jeans'][:SHORT]}  bottom     jeans  warmth 3  casual" in listed
+    assert f"{ids['jeans'][:SHORT]}  bottom     jeans     warmth 3  casual" in listed
     assert not any(" tee " in line for line in listed)
+
+
+def test_items_lines_up_its_columns(cli: Cli, ids: dict[str, str]) -> None:
+    listed = cli("items").out.splitlines()
+
+    assert len({line.index(" warmth ") for line in listed}) == 1
+    assert f"{ids['tee'][:SHORT]}  top        tee       warmth 1  casual" in listed
+
+
+def test_add_names_the_item_and_the_id_that_items_lists(cli: Cli, tmp_path: Path) -> None:
+    photo = tmp_path / "jeans.png"
+    photo.write_bytes(_png(3))
+
+    result = cli(
+        "add", "blue jeans", "--category", "bottom", "--warmth", "3", "--dress-code", "casual",
+        "--photo", str(photo),
+    )  # fmt: skip
+
+    short = _ids(tmp_path)["blue jeans"][:SHORT]
+    assert (result.code, result.out) == (0, f"added blue jeans (id {short})\n")
+    assert cli("items").out.startswith(f"{short}  bottom     blue jeans")
+
+
+@pytest.mark.parametrize(
+    "lists",
+    [
+        ["--dress-code", "casual", "smart-casual", "--color", "navy", "grey"],
+        ["--dress-code", "casual", "--dress-code", "SMART_CASUAL", "--color", "navy",
+         "--color", "grey"],
+    ],
+)  # fmt: skip
+def test_an_option_that_takes_a_list_takes_several_values_or_repeats(
+    cli: Cli, tmp_path: Path, lists: list[str]
+) -> None:
+    photo = tmp_path / "blazer.png"
+    photo.write_bytes(_png(5))
+
+    result = cli("add", "blazer", "--category", "outerwear", "--warmth", "3", *lists,
+                 "--photo", str(photo))  # fmt: skip
+
+    assert result.code == 0
+    details = _stored(tmp_path, _ids(tmp_path)["blazer"]).details
+    assert details.dress_codes == {DressCode.CASUAL, DressCode.SMART_CASUAL}
+    assert details.colors == ("navy", "grey")
+    assert cli("items").out.endswith("  casual, smart-casual\n")
+
+
+def test_an_unknown_dress_code_is_a_usage_error_that_lists_them(
+    cli: Cli, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exit_:
+        cli("add", "tie", "--category", "accessory", "--warmth", "1", "--dress-code",
+            "smart-casul", "--photo", str(tmp_path / "tie.png"))  # fmt: skip
+
+    assert exit_.value.code == 2
+    assert (
+        "argument --dress-code: invalid choice: 'smart-casul' "
+        "(choose from 'sport', 'casual', 'smart-casual', 'business', 'formal')"
+    ) in capsys.readouterr().err
+    assert not (tmp_path / "data" / "wardrobe.json").exists()
+
+
+def test_version_prints_the_installed_version(cli: Cli, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_:
+        cli("--version")
+
+    assert exit_.value.code == 0
+    assert capsys.readouterr().out == f"outfit-planner {version('outfit-planner')}\n"
 
 
 def _stored(tmp_path: Path, item_id: str) -> ClothingItem:
@@ -201,7 +275,7 @@ def test_edit_changes_only_what_its_options_name(
         colors=("white",),
         waterproof=True,
     )
-    assert f"{ids['tee'][:SHORT]}  top        White tee  warmth 2  casual, smart_casual" in (
+    assert f"{ids['tee'][:SHORT]}  top        White tee  warmth 2  casual, smart-casual" in (
         cli("items").out.splitlines()
     )
 
@@ -321,12 +395,12 @@ def test_only_an_item_with_a_wash_cycle_can_be_washed(
 ) -> None:
     photo = tmp_path / "shirt.jpg"
     photo.write_bytes(b"\xff\xd8\xff")
-    shirt = cli(
+    cli(
         "add", "shirt", "--category", "top", "--warmth", "2", "--dress-code", "business",
         "--photo", str(photo), "--wash-wears", "2", "--wash-days", "1",
-    ).out.strip()  # fmt: skip
+    )  # fmt: skip
 
-    assert cli("wash", shirt, "--date", DAY).out == f"washed shirt on {DAY}\n"
+    assert cli("wash", "shirt", "--date", DAY).out == f"washed shirt on {DAY}\n"
     assert cli("wash", ids["coat"], "--date", DAY).code == 1
 
 
@@ -343,11 +417,13 @@ def test_a_wrong_date_is_an_error(cli: Cli) -> None:
     assert result.err.startswith("error: ")
 
 
-def test_too_small_a_wardrobe_is_an_error(cli: Cli) -> None:
+def test_too_small_a_wardrobe_is_an_error_that_says_to_add_items(cli: Cli) -> None:
     result = cli("today", "--date", DAY)
 
-    assert result.code == 1
-    assert result.err.startswith("error: ")
+    assert (result.code, result.out) == (1, "")
+    assert result.err == (
+        "error: your wardrobe does not make three new outfits for the day; add items with `add`\n"
+    )
 
 
 def test_a_wrong_command_line_is_a_usage_error(cli: Cli) -> None:

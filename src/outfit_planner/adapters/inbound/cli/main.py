@@ -6,15 +6,18 @@ import argparse
 import dataclasses
 import mimetypes
 import os
+import re
 import sys
 from collections.abc import Callable, Sequence
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 from outfit_planner.adapters.inbound.cli.format import (
     SHORT_ID,
+    dress_code_name,
     format_day,
-    format_item,
+    format_items,
     format_weather,
 )
 from outfit_planner.adapters.inbound.cli.schedule import schedule_entries
@@ -24,7 +27,7 @@ from outfit_planner.adapters.outbound.storage.files import FolderBusy, folder_lo
 from outfit_planner.application.ports import Image, SourceUnavailable, WardrobeRepository
 from outfit_planner.application.wardrobe import item_order
 from outfit_planner.bootstrap import App, build_app
-from outfit_planner.domain.errors import DayNotFound, DomainError, ItemNotFound
+from outfit_planner.domain.errors import DayNotFound, DomainError, ItemNotFound, NotEnoughOutfits
 from outfit_planner.domain.suggestion import OUTFITS_PER_ROUND, DailySuggestion
 from outfit_planner.domain.wardrobe import (
     Category,
@@ -35,7 +38,9 @@ from outfit_planner.domain.wardrobe import (
 )
 
 CATEGORIES = [each.value for each in Category]
-DRESS_CODES = [code.name.lower() for code in DressCode]
+DRESS_CODES = [dress_code_name(code) for code in DressCode]
+DRESS_CODE_METAVAR = ("{" + ",".join(DRESS_CODES) + "}", "CODE")
+"""Shows the choices as `--category` does, then that more may follow."""
 ITEM_HELP = "the item's name, its id or a prefix of its id"
 
 
@@ -59,6 +64,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(text)
     except DayNotFound as error:
         print(f"error: {error} has no outfits yet, run `today` first", file=sys.stderr)
+        return 1
+    except NotEnoughOutfits:
+        print(
+            "error: your wardrobe does not make three new outfits for the day; "
+            "add items with `add`",
+            file=sys.stderr,
+        )
         return 1
     except (CliError, DomainError, CorruptStore, FolderBusy) as error:
         print(f"error: {error}", file=sys.stderr)
@@ -95,7 +107,7 @@ def _weather(app: App, args: argparse.Namespace) -> str:
 
 def _items(app: App, args: argparse.Namespace) -> str:
     items = app.wardrobe.retired_items() if args.retired else app.wardrobe.active_items()
-    listed = "\n".join(format_item(item) for item in sorted(items, key=item_order))
+    listed = format_items(sorted(items, key=item_order))
     return listed or ("no retired items" if args.retired else "no items")
 
 
@@ -104,13 +116,14 @@ def _add(app: App, args: argparse.Namespace) -> str:
         name=args.name,
         category=Category(args.category),
         warmth=args.warmth,
-        dress_codes=_dress_codes(args.dress_code),
+        dress_codes=frozenset(args.dress_code),
         colors=tuple(args.color),
         description=args.description,
         waterproof=args.waterproof,
         wash=_wash_cycle(args.wash_wears, args.wash_days),
     )
-    return app.add_item(details, _photo(args.photo)).id
+    added = app.add_item(details, _photo(args.photo))
+    return f"added {added.details.name} (id {added.id[:SHORT_ID]})"
 
 
 def _edit(app: App, args: argparse.Namespace) -> str:
@@ -120,7 +133,7 @@ def _edit(app: App, args: argparse.Namespace) -> str:
         "name": args.name,
         "category": None if args.category is None else Category(args.category),
         "warmth": args.warmth,
-        "dress_codes": None if args.dress_code is None else _dress_codes(args.dress_code),
+        "dress_codes": None if args.dress_code is None else frozenset(args.dress_code),
         "colors": () if args.no_colors else None if args.color is None else tuple(args.color),
         "description": args.description,
         "waterproof": args.waterproof,
@@ -271,8 +284,13 @@ def _photo(path: Path) -> Image:
         raise CliError(f"cannot read {path}: {error.strerror}") from error
 
 
-def _dress_codes(names: list[str]) -> frozenset[DressCode]:
-    return frozenset(DressCode[name.upper()] for name in names)
+def _dress_code(text: str) -> DressCode:
+    """A dress code in any case, its words joined by a hyphen, an underscore or a space."""
+    code = DressCode.__members__.get(re.sub(r"[\s_-]+", "_", text.strip()).upper())
+    if code is None:
+        choices = ", ".join(repr(name) for name in DRESS_CODES)
+        raise argparse.ArgumentTypeError(f"invalid choice: {text!r} (choose from {choices})")
+    return code
 
 
 def _wash_cycle(wears: int | None, days: int | None) -> WashCycle | None:
@@ -302,9 +320,33 @@ def _show(app: App, day: DailySuggestion) -> str:
     return format_day(day, {item.id: item for item in app.wardrobe.get_many(item_ids)})
 
 
+class _ShowVersion(argparse.Action):
+    """Prints the installed version and exits. It looks the version up only when asked, so
+    the scheduled commands do not pay for reading the package metadata."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: str | Sequence[Any] | None,
+        option_string: str | None = None,
+    ) -> None:
+        from importlib.metadata import version
+
+        print(f"{parser.prog} {version('outfit-planner')}")
+        parser.exit()
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="outfit-planner", description="Three outfits a day from your own wardrobe."
+    )
+    parser.add_argument(
+        "--version",
+        action=_ShowVersion,
+        nargs=0,
+        default=argparse.SUPPRESS,
+        help="show the version and exit",
     )
     home = os.environ.get("OUTFIT_PLANNER_HOME") or Path.home() / ".outfit-planner"
     parser.add_argument(
@@ -334,20 +376,22 @@ def _parser() -> argparse.ArgumentParser:
     command("weather", _weather, "show the day's forecast", dated)
     items = command("items", _items, "list the active items")
     items.add_argument("--retired", action="store_true", help="list the retired items instead")
-    add = command("add", _add, "add an item with its photo and print its id")
+    add = command("add", _add, "add an item with its photo")
     add.add_argument("name", type=_text)
     add.add_argument("--category", required=True, choices=CATEGORIES)
     add.add_argument("--warmth", required=True, type=int, help="1 (very light) to 5 (very warm)")
     add.add_argument(
         "--dress-code",
         required=True,
-        action="append",
-        choices=DRESS_CODES,
-        help="repeat for each dress code the item suits",
+        nargs="+",
+        action="extend",
+        type=_dress_code,
+        metavar=DRESS_CODE_METAVAR,
+        help="each dress code the item suits",
     )
     add.add_argument("--photo", required=True, type=Path, help="an image file of the item")
     add.add_argument(
-        "--color", action="append", type=_text, default=[], help="repeat for each colour"
+        "--color", nargs="+", action="extend", type=_text, default=[], help="each of its colours"
     )
     add.add_argument("--description", type=_text, default="")
     add.add_argument("--waterproof", action="store_true")
@@ -360,14 +404,16 @@ def _parser() -> argparse.ArgumentParser:
     edit.add_argument("--warmth", type=int, help="1 (very light) to 5 (very warm)")
     edit.add_argument(
         "--dress-code",
-        action="append",
-        choices=DRESS_CODES,
-        help="repeat for each dress code the item suits; replaces them all",
+        nargs="+",
+        action="extend",
+        type=_dress_code,
+        metavar=DRESS_CODE_METAVAR,
+        help="each dress code the item suits, replacing them all",
     )
     edit.add_argument("--photo", type=Path, help="a new image file of the item")
     colors = edit.add_mutually_exclusive_group()
     colors.add_argument(
-        "--color", action="append", type=_text, help="repeat for each colour; replaces them all"
+        "--color", nargs="+", action="extend", type=_text, help="each colour, replacing them all"
     )
     colors.add_argument("--no-colors", action="store_true", help="remove every colour")
     edit.add_argument("--description", type=_text)
