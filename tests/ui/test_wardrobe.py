@@ -133,6 +133,21 @@ def test_retiring_an_item_asks_first_and_then_removes_it(site: str, desktop: Pag
     expect(names(desktop)).to_have_text([name for name, *_ in WARDROBE[:-1]])
 
 
+def test_retiring_an_item_is_undone_from_its_notice(site: str, desktop: Page) -> None:
+    desktop.goto(f"{site}/wardrobe?type=accessory")
+    answer(desktop, accept=True)
+    card(desktop, "Red scarf").get_by_role("button", name="Retire").click()
+    expect(desktop.get_by_text("No items here.")).to_be_visible()
+
+    desktop.locator(".notice").get_by_role("button", name="Undo").click()
+
+    expect(desktop.get_by_text("Restored Red scarf. It can be suggested again.")).to_be_visible()
+    expect(desktop.get_by_role("link", name="Accessories")).to_have_attribute(
+        "aria-current", "true"
+    )
+    expect(names(desktop)).to_have_text(["Red scarf"])
+
+
 def test_an_item_is_edited_and_its_photo_replaced(site: str, desktop: Page, tmp_path: Path) -> None:
     photo = tmp_path / "tee.png"
     photo.write_bytes(picture(14))

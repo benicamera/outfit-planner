@@ -144,7 +144,8 @@ All domain objects are immutable values; changes return a new object.
 | Part | Meaning |
 | --- | --- |
 | day | the date |
-| rounds | every set of three outfits offered that day, oldest first; the last is what the user sees |
+| rounds | the sets of three outfits offered that day that stand, oldest first; the last is what the user sees |
+| withdrawn | the rounds a re-roll offered and an undo took back; they no longer show but stay offered |
 | weather, appointments | the context it was curated in; re-rolls reuse it, and it lets taste be learned per context |
 | worn | the one fact of what the user wore: set by choosing a suggestion or by recording another outfit |
 
@@ -153,7 +154,9 @@ Its operations:
 - **reroll**: adds a new round the same way, skipping every outfit already offered that day. Refused once something is worn; fails if the wardrobe has no three new outfits left.
 - **choose**: sets worn to one of the current three. May be changed during the day.
 - **wear**: sets worn to an outfit that was not suggested. May be changed during the day.
-- Derived: the current round, the index of the chosen suggestion (if worn is one of them), and the rejected outfits (everything offered except worn). Rounds are never deleted, so rejected outfits stay as a taste signal.
+- **undo choice**: clears worn, so the day is unsettled again. Fails when nothing is worn.
+- **undo reroll**: moves the current round to withdrawn, so the round before it shows again. Refused once something is worn; fails when there is only one round.
+- Derived: the current round, every outfit offered (the rounds and the withdrawn ones), the index of the chosen suggestion (if worn is one of them), and the rejected outfits (everything offered except worn). Rounds are never deleted, only withdrawn, so rejected outfits stay as a taste signal. A withdrawn round stays offered for a second reason: the curator seeds its draw with the number of outfits offered, so a re-roll that forgot the withdrawn round would draw the same outfits again.
 
 **RuleBasedCurator**: builds valid outfits from the available items, keeps those that suit the day, and draws three of them by the user's taste. It leaves accessories out, because they are optional and no rule scores them.
 
@@ -209,6 +212,7 @@ Use cases, one class each, with their dependencies passed in at construction:
 | RenderDayImages | date → how many renders started, and why others did not | Idempotent and quick. For each wanted outfit with neither an image nor a render under way, loads the items' photos, starts the render, records the job with its start time and adds its cost to the ledger. Once an outfit is worn, the others of the round are not drawn. A failed outfit is started again, up to three tries until its failure is forgotten, but never after moderation, since the same request is refused again. Once today's charges reach the daily budget (`daily_budget_credits`, 100 credits by default), no render starts: the outfit is recorded as over budget, which is no try, and starts when the budget allows. An outfit whose item photo is gone, or that the generator refuses, is recorded as failed with its reason, and the other outfits still start. |
 | CollectImages | nothing → how many images were stored, failed or still render | Checks each render under way once. A finished image is stored and its job removed; one that ended without an image (moderated, expired, refused), or is still not done after the render timeout (`render_timeout_min`, 30 minutes by default), is recorded as failed, so the next `RenderDayImages` may start it again. A failure is forgotten after a day, so the file stays small; a moderated one is kept, so it is never started again. Asks nothing when no render is under way. |
 | ChooseOutfit | date, index → the day | Loads, chooses, saves. |
+| UndoChoice / UndoReroll | date → the day | Loads, undoes the choice or the last re-roll, saves. |
 | RecordWornOutfit | date, item ids → the day | Loads the items, builds the outfit (retired items allowed: it records the past), wears it, saves. No image is rendered for it. |
 | AddItem / ReviseItem / RetireItem / UnretireItem | item fields (and photo) → item | Adding needs a photo; revising may replace it. The photo is stored first, then the item with its reference, so a failure leaves at most an unused photo. A revision that changes nothing keeps the item as it is, so its images are not drawn again. Unretiring brings a retired item back. |
 | SetUserPhoto | photo → its hash | Sets the photo of the user that outfit images show wearing each outfit. |
@@ -225,8 +229,8 @@ src/outfit_planner/
   application/       ports.py curate_day.py reroll_day.py render_day_images.py wear.py wardrobe.py day_view.py
   adapters/
     inbound/
-      cli/           the `outfit-planner` command: today, reroll, choose, wore, weather, items (`--retired` for the retired ones), add, edit, retire, unretire, wash, me, render, collect, images, schedule (schedule.py prints the OS scheduler entries)
-      web/           the Flask app (app.py; `outfit-planner serve`): Today (wear, re-roll, earlier rounds, record another outfit), Wardrobe (filter, add with a photo upload, edit with an optional new photo, wash, retire, and a Retired filter to restore retired items), Settings (the settings file and the secrets; `settings_form.py` maps the form to the raw settings object that `parse_settings` validates, secrets are write-only), images and photos by key, and the image states for the page's polling; Jinja templates, static CSS and JS, the self-hosted Archivo font
+      cli/           the `outfit-planner` command: today, reroll, choose, wore, undo (choice or reroll), weather, items (`--retired` for the retired ones), add, edit, retire, unretire, wash, me, render, collect, images, schedule (schedule.py prints the OS scheduler entries)
+      web/           the Flask app (app.py; `outfit-planner serve`): Today (wear, re-roll, earlier rounds, record another outfit; the notice after a choice, a re-roll or a retire has an Undo button), Wardrobe (filter, add with a photo upload, edit with an optional new photo, wash, retire, and a Retired filter to restore retired items), Settings (the settings file and the secrets; `settings_form.py` maps the form to the raw settings object that `parse_settings` validates, secrets are write-only), images and photos by key, and the image states for the page's polling; Jinja templates, static CSS and JS, the self-hosted Archivo font
     outbound/
       persistence/   WardrobeRepository, SuggestionRepository, Renders, CostLedger as JSON files (wardrobe.json, days/YYYY-MM-DD.json, renders.json, costs.json)
       weather/       Open-Meteo WeatherProvider; NoWeather when no location is set
@@ -250,15 +254,15 @@ Flows:
 - **Collector** (the OS scheduler, every minute or few): `outfit-planner collect` runs `CollectImages` and exits. With no render under way it reads one small file and stops.
 - **User opens today**: the route calls `CurateDay`, which is a fast read on a normal day and curates if the job did not run. It returns the day immediately and calls `RenderDayImages`, which only starts renders that are missing. Images are fetched by `OutfitKey`; the UI shows a placeholder until the collector has stored one. While a picture is being drawn, the page asks `/images/status` every ten seconds, at most 90 times; that route runs `CollectImages` once and answers each outfit's image state, so the open page shows pictures as they arrive.
 - **User wants three new outfits**: `RerollDay`, then `RenderDayImages`; the collector stores the images. Refused once something is worn.
-- **User picks an outfit**: `ChooseOutfit`. **User wore something else**: `RecordWornOutfit`. Either way, tomorrow's `CurateDay` sees `worn` through the suggestion repository.
+- **User picks an outfit**: `ChooseOutfit`. **User wore something else**: `RecordWornOutfit`. Either way, tomorrow's `CurateDay` sees `worn` through the suggestion repository. **User undoes**: `UndoChoice` or `UndoReroll`; undoing a retire is `UnretireItem`.
 
 ## 7. Invariants and where they are enforced
 
 | Invariant | Enforced by |
 | --- | --- |
 | Each round has exactly three distinct, valid outfits | `DailySuggestion.start` / `reroll` |
-| A re-roll offers no outfit already offered that day | `DailySuggestion.reroll` |
-| No re-roll after something is worn | `DailySuggestion.reroll` |
+| A re-roll offers no outfit already offered that day, withdrawn rounds included | `DailySuggestion.reroll` |
+| No re-roll, and no undo of one, after something is worn | `DailySuggestion.reroll` / `undo_reroll` |
 | At most one worn outfit per day | `DailySuggestion.worn` is the single field |
 | Suggested outfits use only active items in the collection | `start` / `reroll` resolve candidate ids against `ctx.available` |
 | No suggested outfit holds an item that is in the wash | `ctx.available` leaves out items in the wash, derived from the worn history |

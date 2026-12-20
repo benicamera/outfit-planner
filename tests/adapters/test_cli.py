@@ -133,6 +133,40 @@ def test_no_reroll_once_an_outfit_is_chosen(cli: Cli, ids: dict[str, str]) -> No
     assert result.err.startswith("error: ")
 
 
+def test_undoing_the_choice_unsettles_the_day(cli: Cli, ids: dict[str, str]) -> None:
+    offered = cli("today", "--date", DAY).outfits
+    cli("choose", "2", "--date", DAY)
+
+    result = cli("undo", "choice", "--date", DAY)
+
+    assert (result.code, result.outfits) == (0, offered)
+    assert cli("reroll", "--date", DAY).code == 0
+
+
+def test_undoing_a_reroll_shows_the_outfits_before_and_never_offers_its_own_again(
+    cli: Cli, ids: dict[str, str]
+) -> None:
+    offered = cli("today", "--date", DAY).outfits
+    rerolled = cli("reroll", "--date", DAY).outfits
+
+    result = cli("undo", "reroll", "--date", DAY)
+    again = cli("reroll", "--date", DAY).outfits
+
+    assert (result.code, result.outfits) == (0, offered)
+    assert len(again) == 3
+    assert not set(again) & {*offered, *rerolled}
+
+
+def test_with_nothing_to_undo_undo_is_an_error(cli: Cli, ids: dict[str, str]) -> None:
+    cli("today", "--date", DAY)
+
+    choice = cli("undo", "choice", "--date", DAY)
+    reroll = cli("undo", "reroll", "--date", DAY)
+
+    assert (choice.code, choice.err) == (1, f"error: nothing is worn on {DAY}\n")
+    assert (reroll.code, reroll.err) == (1, f"error: {DAY} has no re-roll to undo\n")
+
+
 def test_another_worn_outfit_is_shown_by_its_item_prefixes(
     cli: Cli, ids: dict[str, str], tmp_path: Path
 ) -> None:
@@ -173,7 +207,7 @@ def test_an_item_prefix_that_matches_several_items_is_an_error(
 def test_a_retired_item_leaves_the_list(cli: Cli, ids: dict[str, str]) -> None:
     result = cli("retire", ids["tee"][:SHORT])
 
-    assert (result.code, result.out) == (0, "retired tee\n")
+    assert (result.code, result.out) == (0, "retired tee; `unretire` brings it back\n")
     listed = cli("items").out.splitlines()
     assert len(listed) == len(WARDROBE) - 1
     assert f"{ids['jeans'][:SHORT]}  bottom     jeans  warmth 3  casual" in listed
@@ -289,7 +323,7 @@ def test_edit_refuses_a_value_an_item_cannot_have(
 def test_an_item_is_named_by_its_name_in_any_case(cli: Cli, ids: dict[str, str]) -> None:
     cli("edit", "coat", "--name", "Rain Coat")
 
-    assert cli("retire", "rain coat").out == "retired Rain Coat\n"
+    assert cli("retire", "rain coat").out.startswith("retired Rain Coat;")
     assert not any("Rain Coat" in line for line in cli("items").out.splitlines())
 
 

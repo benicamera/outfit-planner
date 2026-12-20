@@ -190,6 +190,52 @@ def test_once_an_outfit_is_worn_the_others_say_their_picture_is_not_drawn(
     expect(desktop.locator("#outfit-2").get_by_text(NOT_DRAWN)).to_have_count(0)
 
 
+def undo(page: Page) -> Locator:
+    return page.locator(".notice").get_by_role("button", name="Undo")
+
+
+def test_wearing_an_outfit_is_undone_from_its_notice(site: str, desktop: Page) -> None:
+    desktop.goto(site)
+    desktop.get_by_role("link", name="Show outfit 2").click()
+    desktop.get_by_role("button", name="Wear this").click()
+    expect(desktop.get_by_text("You are wearing outfit 2 today.")).to_be_visible()
+
+    undo(desktop).click()
+
+    expect(desktop.get_by_text("Nothing is marked as worn today.")).to_be_visible()
+    expect(undo(desktop)).to_have_count(0)
+    expect(shown(desktop).get_by_role("heading", name="Outfit 2 of 3")).to_be_visible()
+    expect(shown(desktop).get_by_role("button", name="Wear this")).to_be_visible()
+    expect(desktop.get_by_role("button", name="Show three new outfits")).to_be_enabled()
+
+
+def test_on_a_phone_an_undone_choice_keeps_its_outfit_on_screen(site: str, phone: Page) -> None:
+    phone.goto(site)
+    second = phone.locator("#outfit-2")
+    second.scroll_into_view_if_needed()
+    second.get_by_role("button", name="Wear this").click()
+    expect(undo(phone)).to_be_in_viewport()
+
+    undo(phone).click()
+
+    expect(phone.get_by_text("Nothing is marked as worn today.")).to_be_visible()
+    expect(second.get_by_role("button", name="Wear this")).to_be_in_viewport()
+    expect(phone.locator(".stay").get_by_role("button", name="New outfits")).to_be_enabled()
+
+
+def test_on_a_phone_new_outfits_are_undone_from_their_notice(site: str, phone: Page) -> None:
+    phone.goto(site)
+    before = outfits(phone)
+    phone.locator(".stay").get_by_role("button", name="New outfits").click()
+    expect(phone.get_by_text("Here are three new outfits.")).to_be_visible()
+    assert outfits(phone) != before
+
+    undo(phone).click()
+
+    expect(phone.get_by_text("The outfits from before are back.")).to_be_visible()
+    assert outfits(phone) == before
+
+
 def test_three_new_outfits_replace_the_ones_shown(site: str, desktop: Page) -> None:
     desktop.goto(site)
     before = outfits(desktop)
