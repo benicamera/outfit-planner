@@ -1,9 +1,10 @@
 """Rule-based curation: suitable outfits for the day, drawn by the user's taste.
 
 The curator keeps the combinations that suit the weather and the day's dress code, scores
-each by what the user wore before, and draws three of them at random, weighted by score.
-The combinations leave accessories out. Accessories are optional, and no rule below
-scores them, so adding them would only multiply the search by their number.
+each by what the user wore before, and draws three of them at random, weighted by score
+(all of them, when there are fewer). The combinations leave accessories out. Accessories
+are optional, and no rule below scores them, so adding them would only multiply the search
+by their number.
 
 A large wardrobe has millions of combinations, so the curator does not build them all.
 Items that the day's fit cannot tell apart form a group, and the fit is worked out once per
@@ -234,7 +235,8 @@ class RuleBasedCurator:
     least three, if the wardrobe has them), leaving out those offered earlier that day. The
     first three are drawn by taste; the rest follow, best score first. The outfits are
     built of the groups' shortlists, plus the best scoring outfit of all if it is not
-    among them."""
+    among them. Once the shortlists hold fewer than three new outfits, every item takes
+    part, so the last outfits a wardrobe makes are all proposed, however few."""
 
     settings: CurationSettings = DEFAULT_SETTINGS
 
@@ -246,6 +248,9 @@ class RuleBasedCurator:
             for items in _fit_groups(ctx, self.settings)
         ]
         suitable, fitting = self._suitable(ctx, groups)
+        if len(suitable) < OUTFITS_PER_ROUND:
+            groups = [_Group(group.items, group.items) for group in groups]
+            suitable, fitting = self._suitable(ctx, groups)
         scores = {outfit: taste.score(outfit) for outfit in suitable}
         better = _best(fitting, taste, ctx.offered, max(scores.values(), default=0.0))
         if better is not None:
