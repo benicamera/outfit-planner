@@ -55,7 +55,7 @@ def test_key_ignores_order_but_changes_when_an_item_is_revised() -> None:
     key = outfit_key([TEE, JEANS, SNEAKERS])
 
     assert outfit_key([SNEAKERS, JEANS, TEE]) == key
-    assert outfit_key([TEE.revise(details("tee")), JEANS, SNEAKERS]) != key
+    assert outfit_key([TEE.revise(details("tee", warmth=2)), JEANS, SNEAKERS]) != key
     assert outfit_key([SHIRT, JEANS, SNEAKERS]) != key
 
 

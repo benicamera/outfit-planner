@@ -19,9 +19,20 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
+from flask import (
+    Flask,
+    abort,
+    flash,
+    get_flashed_messages,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
 from werkzeug import Response
 from werkzeug.datastructures import FileStorage, MultiDict
+from werkzeug.exceptions import InternalServerError
 from werkzeug.serving import run_simple
 
 from outfit_planner.adapters.inbound.web.format import (
@@ -37,10 +48,16 @@ from outfit_planner.adapters.inbound.web.format import (
     weather_short,
 )
 from outfit_planner.adapters.inbound.web.settings_form import in_labels, raw_of, sections, values_of
-from outfit_planner.adapters.outbound.imaging.shrink import READABLE
-from outfit_planner.adapters.outbound.storage.files import folder_lock
+from outfit_planner.adapters.outbound.imaging.shrink import (
+    READABLE,
+    STORED_MAX_PIXELS,
+    UnusablePhoto,
+    shrink,
+)
+from outfit_planner.adapters.outbound.persistence.json_files import CorruptStore
+from outfit_planner.adapters.outbound.storage.files import FolderBusy, folder_lock
 from outfit_planner.application.day_view import DayView, ImageState
-from outfit_planner.application.ports import Image, ImageGenerationFailed
+from outfit_planner.application.ports import Image, PhotoUnavailable
 from outfit_planner.application.wardrobe import WardrobeEntry, item_order
 from outfit_planner.bootstrap import (
     BFL_API_KEY,
@@ -61,12 +78,14 @@ from outfit_planner.domain.errors import (
     InvalidSettings,
     ItemNotFound,
     NotEnoughOutfits,
+    NothingToUndo,
 )
 from outfit_planner.domain.outfit import OutfitKey
 from outfit_planner.domain.wardrobe import (
     MAX_WARMTH,
     MIN_WARMTH,
     Category,
+    ClothingItem,
     DressCode,
     ItemDetails,
     ItemId,
@@ -98,12 +117,19 @@ ITEM_ID = re.compile(r"[0-9a-f]{32}")
 MAX_UPLOAD = 32 * 1024 * 1024
 IMMUTABLE = "public, max-age=31536000, immutable"
 REFUSALS: dict[type[DomainError], str] = {
-    AlreadyWorn: "You have worn an outfit today, so there are no new ones to show.",
+    AlreadyWorn: "You have worn an outfit today, so today's outfits stay as they are.",
+    NothingToUndo: "There is nothing to undo.",
     NotEnoughOutfits: "You have seen every outfit your wardrobe makes for today.",
     DayNotFound: "Today's outfits are not ready yet. Open Today first.",
     ItemNotFound: "An item you picked is not in your wardrobe.",
 }
 """Refusals whose domain message is not meant for the user; the rest are shown as they are."""
+REROLLED = {
+    1: "Here is the last new outfit.",
+    2: "Here are the last two new outfits.",
+    3: "Here are three new outfits.",
+}
+"""The notice after a re-roll, by the outfits it offered. Fewer than three are the last."""
 SECRETS = [
     ("bfl_api_key", "BFL API key", "Draws the outfit pictures.", BFL_API_KEY),
     (
@@ -130,14 +156,29 @@ class FormError(Exception):
     """A form field that names nothing usable."""
 
 
+PLAIN = "message"
+"""The flash category of a notice that cannot be undone: Flask's default."""
+
+
+@dataclass(frozen=True)
+class Notice:
+    """A message the next page shows once and, when what it reports can be undone, the
+    address of the form that undoes it."""
+
+    text: str
+    undo: str | None = None
+
+
 @dataclass(frozen=True)
 class Filter:
-    """A way to narrow the wardrobe: by category, by being in the wash, or not at all."""
+    """A way to narrow the wardrobe: by category, by being in the wash, or not at all. The
+    retired filter shows the retired items instead of the active ones."""
 
     value: str
     label: str
     category: Category | None = None
     washing: bool = False
+    retired: bool = False
 
     def keeps(self, entry: WardrobeEntry) -> bool:
         if self.washing:
@@ -154,6 +195,7 @@ FILTERS = [
     Filter("shoes", "Shoes", Category.SHOES),
     Filter("accessory", "Accessories", Category.ACCESSORY),
     Filter("wash", "In the wash", washing=True),
+    Filter("retired", "Retired", retired=True),
 ]
 
 
@@ -201,6 +243,7 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
             "ImageState": ImageState,
             "renders_images": app.renders_images,
             "asks_password": bool(password),
+            "notices": _notices,
         }
 
     @web.before_request
@@ -225,6 +268,18 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
             source = request.headers.get("Origin") or request.headers.get("Referer") or ""
             if urlsplit(source).netloc != request.host:
                 abort(403)
+
+    @web.errorhandler(FolderBusy)
+    def busy(error: FolderBusy) -> tuple[str, int, dict[str, str]]:
+        return render_template("busy.html", again=_again()), 503, {"Retry-After": "5"}
+
+    @web.errorhandler(500)
+    def broken(error: InternalServerError) -> tuple[str, int]:
+        """An error no view expected. Flask has logged it to the terminal; a stored file that
+        cannot be read is named, so the user can deal with it."""
+        cause = error.original_exception
+        damaged = str(cause) if isinstance(cause, CorruptStore) else None
+        return render_template("error.html", damaged=damaged, again=_again()), 500
 
     @web.before_request
     def signed_in() -> Response | None:
@@ -268,17 +323,48 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
             app.choose_outfit(app.clock.today(), number - 1)
         except DomainError as error:
             flash(_refusal(error))
-        return redirect(url_for("today", outfit=number, _anchor=f"outfit-{number}"))
+        else:
+            _undoable(
+                f"You are wearing outfit {number} today.", url_for("undo_choice", outfit=number)
+            )
+        return _today_at(number)
+
+    @web.post("/undo/choice")
+    @locked
+    def undo_choice() -> Response:
+        """Forgets what was worn today. Sent from the notice after a choice, it returns to the
+        outfit that was chosen."""
+        try:
+            app.undo_choice(app.clock.today())
+        except DomainError as error:
+            flash(_refusal(error))
+        else:
+            flash("Nothing is marked as worn today.")
+        return _today_at(request.args.get("outfit", type=int))
 
     @web.post("/reroll")
     @locked
     def reroll() -> Response:
         day = app.clock.today()
         try:
-            app.reroll_day(day)
+            rerolled = app.reroll_day(day)
         except DomainError as error:
             flash(_refusal(error))
         else:
+            _undoable(REROLLED[len(rerolled.current_round)], url_for("undo_reroll"))
+            _start_renders(app, day)
+        return redirect(url_for("today"))
+
+    @web.post("/undo/reroll")
+    @locked
+    def undo_reroll() -> Response:
+        day = app.clock.today()
+        try:
+            app.undo_reroll(day)
+        except DomainError as error:
+            flash(_refusal(error))
+        else:
+            flash("The outfits from before are back.")
             _start_renders(app, day)
         return redirect(url_for("today"))
 
@@ -299,6 +385,7 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
             app.record_worn_outfit(day, item_ids)
         except DomainError as error:
             return _wore_form(app, set(item_ids), _refusal(error)), 400
+        _undoable("Saved what you wore today.", url_for("undo_choice"))
         return redirect(url_for("today"))
 
     @web.get("/earlier")
@@ -315,12 +402,17 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
     def wardrobe() -> str:
         chosen = _filter(request.args.get("type", ""))
         entries = app.wardrobe_view(app.clock.today())
+        if chosen.retired:
+            retired = sorted(app.wardrobe.retired_items(), key=item_order)
+            shown = [WardrobeEntry(item, None) for item in retired]
+        else:
+            shown = [entry for entry in entries if chosen.keeps(entry)]
         return render_template(
             "wardrobe.html",
             page="wardrobe",
             filters=FILTERS,
             chosen=chosen,
-            entries=[entry for entry in entries if chosen.keeps(entry)],
+            entries=shown,
             total=len(entries),
             washing=sum(entry.in_wash_until is not None for entry in entries),
         )
@@ -328,6 +420,31 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
     @web.get("/wardrobe/new")
     def new_item() -> str:
         return _item_form(MultiDict())
+
+    @web.get("/wardrobe/<item_id>/edit")
+    @locked
+    def edit_item(item_id: str) -> str:
+        item = _item(app, item_id)
+        return _item_form(_form_of(item.details), item=item, back=request.args.get("type", ""))
+
+    @web.post("/wardrobe/<item_id>/edit")
+    @locked
+    def revise_item(item_id: str) -> Response | tuple[str, int]:
+        """Saves the form over the item. A photo is optional here and, when one is chosen,
+        goes through the same checks as a new item's."""
+        item = _item(app, item_id)
+        upload = request.files.get("photo")
+        back = request.form.get("type", "")
+        try:
+            details = _details(request.form)
+            photo = _photo(upload) if upload and upload.filename else None
+            revised = app.revise_item(item.id, details, photo)
+        except FormError as error:
+            return _item_form(request.form, str(error), item, back), 400
+        except DomainError as error:
+            return _item_form(request.form, _refusal(error), item, back), 400
+        flash(f"Saved {revised.details.name}.")
+        return redirect(_back_to_wardrobe())
 
     @web.post("/wardrobe/add")
     @locked
@@ -351,7 +468,22 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
         except DomainError as error:
             flash(_refusal(error))
         else:
-            flash(f"Retired {retired.details.name}. Past days still show it.")
+            back = _filter(request.form.get("type", "")).value or None
+            _undoable(
+                f"Retired {retired.details.name}. Past days still show it.",
+                url_for("restore", item_id=retired.id, type=back),
+            )
+        return redirect(_back_to_wardrobe())
+
+    @web.post("/wardrobe/<item_id>/restore")
+    @locked
+    def restore(item_id: str) -> Response:
+        try:
+            restored = app.unretire_item(_item_id(item_id))
+        except DomainError as error:
+            flash(_refusal(error))
+        else:
+            flash(f"Restored {restored.details.name}. It can be suggested again.")
         return redirect(_back_to_wardrobe())
 
     @web.post("/wardrobe/<item_id>/wash")
@@ -423,8 +555,8 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
     @web.get("/images/status")
     @locked
     def image_states() -> dict[str, str]:
-        """Each of today's pictures as ready, rendering or waiting, after storing those that
-        are done. The page asks while a picture is being drawn; nothing here waits."""
+        """Each of today's pictures as ready, rendering, failed or waiting, after storing those
+        that are done. The page asks while a picture is being drawn; nothing here waits."""
         app.collect_images()
         try:
             view = app.day_view(app.clock.today())
@@ -445,7 +577,7 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
             abort(404)
         try:
             return _immutable(app.photos.get(PhotoRef(ref)))
-        except FileNotFoundError:
+        except PhotoUnavailable:
             abort(404)
 
     return web
@@ -484,6 +616,11 @@ def _followed_link() -> bool:
     )
 
 
+def _again() -> str | None:
+    """Where to try a refused request again: the same page, or nowhere for a form sent."""
+    return request.full_path.removesuffix("?") if request.method == "GET" else None
+
+
 def _start_renders(app: App, day: date) -> None:
     """Starts the renders of the day's images that are missing. A render that does not start
     leaves its outfit with a placeholder; the page still shows."""
@@ -491,8 +628,28 @@ def _start_renders(app: App, day: date) -> None:
         return
     try:
         app.render_day_images(day)
-    except (ImageGenerationFailed, OSError) as error:
+    except OSError as error:
         logger.warning("the images of %s were not started: %s", day, error)
+
+
+def _undoable(text: str, undo: str) -> None:
+    """Shows `text` once on the next page with an Undo button that posts to `undo`. The
+    address travels as the message's flash category, the one string Flask keeps beside it."""
+    flash(text, undo)
+
+
+def _notices() -> list[Notice]:
+    return [
+        Notice(text, None if category == PLAIN else category)
+        for category, text in get_flashed_messages(with_categories=True)
+    ]
+
+
+def _today_at(number: int | None) -> Response:
+    """Today, showing outfit `number` when one is given, so a phone stays on that outfit."""
+    if number is None:
+        return redirect(url_for("today"))
+    return redirect(url_for("today", outfit=number, _anchor=f"outfit-{number}"))
 
 
 def _refusal(error: DomainError) -> str:
@@ -536,8 +693,9 @@ def _filter(value: str) -> Filter:
 
 
 def _back_to_wardrobe() -> str:
-    """The wardrobe as the form's page showed it, filter included."""
-    return url_for("wardrobe", type=_filter(request.form.get("type", "")).value or None)
+    """The wardrobe as the form's page showed it, filter included. The Undo of a notice names
+    the filter in its address instead of a field."""
+    return url_for("wardrobe", type=_filter(request.values.get("type", "")).value or None)
 
 
 def _item_id(text: str) -> ItemId:
@@ -546,17 +704,51 @@ def _item_id(text: str) -> ItemId:
     return ItemId(text)
 
 
-def _item_form(form: MultiDict[str, str], error: str | None = None) -> str:
+def _item(app: App, text: str) -> ClothingItem:
+    """The item a page's address names, retired or not; any other address is not found."""
+    try:
+        [item] = app.wardrobe.get_many([_item_id(text)])
+    except ItemNotFound:
+        abort(404)
+    return item
+
+
+def _item_form(
+    form: MultiDict[str, str],
+    error: str | None = None,
+    item: ClothingItem | None = None,
+    back: str = "",
+) -> str:
+    """The form to add an item or, given `item`, to edit it. `back` is the wardrobe filter
+    the page returns to."""
     return render_template(
-        "new_item.html",
+        "item.html",
         page="wardrobe",
         form=form,
         error=error,
+        item=item,
+        back=_filter(back).value,
         categories=list(Category),
         warmths=range(MIN_WARMTH, MAX_WARMTH + 1),
         dress_codes=list(DressCode),
         accept=",".join(sorted(READABLE)),
     )
+
+
+def _form_of(details: ItemDetails) -> MultiDict[str, str]:
+    """The item form filled in with the item's details, as `_details` reads it back."""
+    fields = [
+        ("name", details.name),
+        ("category", details.category.value),
+        ("warmth", str(details.warmth)),
+        *(("dress_code", code.name.lower()) for code in sorted(details.dress_codes)),
+        ("colors", ", ".join(details.colors)),
+        ("description", details.description),
+        *([("waterproof", "on")] if details.waterproof else []),
+    ]
+    if details.wash is not None:
+        fields += [("wash_wears", str(details.wash.wears)), ("wash_days", str(details.wash.days))]
+    return MultiDict(fields)
 
 
 def _details(form: MultiDict[str, str]) -> ItemDetails:
@@ -594,10 +786,10 @@ def _wash_cycle(wears: str, days: str) -> WashCycle | None:
 def _photo(upload: FileStorage | None) -> Image:
     if upload is None or not upload.filename:
         raise FormError("Choose a photo of the item.")
-    if upload.mimetype not in READABLE:
-        kinds = sorted(kind.removeprefix("image/").upper() for kind in READABLE)
-        raise FormError(f"The photo must be a {', '.join(kinds[:-1])} or {kinds[-1]} image.")
-    return Image(upload.read(), upload.mimetype)
+    try:
+        return shrink(Image(upload.read(), upload.mimetype), STORED_MAX_PIXELS)
+    except UnusablePhoto as error:
+        raise FormError(f"The photo {error}.") from None
 
 
 def _shown(view: DayView, asked: str) -> int:

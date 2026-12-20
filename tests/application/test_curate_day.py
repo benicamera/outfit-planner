@@ -4,9 +4,9 @@ import pytest
 
 from outfit_planner.application.curate_day import CurateDay
 from outfit_planner.application.day_view import GetDaySupply
-from outfit_planner.application.reroll_day import RerollDay
+from outfit_planner.application.reroll_day import RerollDay, UndoReroll
 from outfit_planner.domain.curation import RuleBasedCurator
-from outfit_planner.domain.errors import AlreadyWorn, DayNotFound, NotEnoughOutfits
+from outfit_planner.domain.errors import AlreadyWorn, DayNotFound, NotEnoughOutfits, NothingToUndo
 from outfit_planner.domain.outfit import Outfit
 from outfit_planner.domain.suggestion import DailySuggestion
 from outfit_planner.domain.supply import WEARABLE, Supply, ToAdd
@@ -26,6 +26,9 @@ C = ids("dress", "sneakers")
 D = ids("dress", "boots")
 E = ids("tee", "shorts", "sneakers")
 F = ids("sweater", "shorts", "boots")
+G = ids("tee", "jeans", "boots")
+H = ids("sweater", "jeans", "sneakers")
+J = ids("dress", "sneakers", "coat")
 
 
 class World:
@@ -126,6 +129,31 @@ def test_reroll_is_refused_once_something_is_worn() -> None:
 def test_reroll_needs_a_curated_day() -> None:
     with pytest.raises(DayNotFound):
         World().reroll()(DAY)
+
+
+def test_undoing_a_reroll_saves_the_round_before_and_the_next_reroll_draws_past_both() -> None:
+    world = World()
+    world.curate()(DAY)
+    world.reroll()(DAY)
+    world.curator.proposals = [A, B, C, D, E, F, G, H, J]
+
+    undone = UndoReroll(world.suggestions)(DAY)
+    again = world.reroll()(DAY)
+
+    assert list(undone.current_round) == [Outfit(A), Outfit(B), Outfit(C)]
+    assert world.curator.seen[-1].offered == {Outfit(each) for each in (A, B, C, D, E, F)}
+    assert list(again.current_round) == [Outfit(G), Outfit(H), Outfit(J)]
+    assert world.suggestions.get(DAY) == again
+
+
+def test_undoing_a_reroll_needs_one_and_a_curated_day() -> None:
+    world = World()
+    with pytest.raises(DayNotFound):
+        UndoReroll(world.suggestions)(DAY)
+    world.curate()(DAY)
+
+    with pytest.raises(NothingToUndo):
+        UndoReroll(world.suggestions)(DAY)
 
 
 def test_wash_cycles_count_wears_older_than_four_weeks() -> None:

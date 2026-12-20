@@ -35,3 +35,19 @@ class RerollDay:
         rerolled = suggestion.reroll(ctx, self.curator.candidates(ctx))
         self.suggestions.save(rerolled)
         return rerolled
+
+
+@dataclass(frozen=True)
+class UndoReroll:
+    """Brings back the outfits shown before the last re-roll. The outfits it takes back stay
+    offered, so the next re-roll draws past them."""
+
+    suggestions: SuggestionRepository
+
+    def __call__(self, day: date) -> DailySuggestion:
+        suggestion = self.suggestions.get(day)
+        if suggestion is None:
+            raise DayNotFound(str(day))
+        undone = suggestion.undo_reroll()
+        self.suggestions.save(undone)
+        return undone

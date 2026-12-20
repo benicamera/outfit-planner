@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import date
@@ -180,6 +181,52 @@ def test_wearing_an_outfit_on_a_phone_keeps_it_on_screen(site: str, phone: Page)
     expect(phone.locator(".stay").get_by_role("button", name="New outfits")).to_be_disabled()
 
 
+def undo(page: Page) -> Locator:
+    return page.locator(".notice").get_by_role("button", name="Undo")
+
+
+def test_wearing_an_outfit_is_undone_from_its_notice(site: str, desktop: Page) -> None:
+    desktop.goto(site)
+    desktop.get_by_role("link", name="Show outfit 2").click()
+    desktop.get_by_role("button", name="Wear this").click()
+    expect(desktop.get_by_text("You are wearing outfit 2 today.")).to_be_visible()
+
+    undo(desktop).click()
+
+    expect(desktop.get_by_text("Nothing is marked as worn today.")).to_be_visible()
+    expect(undo(desktop)).to_have_count(0)
+    expect(shown(desktop).get_by_role("heading", name="Outfit 2 of 3")).to_be_visible()
+    expect(shown(desktop).get_by_role("button", name="Wear this")).to_be_visible()
+    expect(desktop.get_by_role("button", name="Show new outfits")).to_be_enabled()
+
+
+def test_on_a_phone_an_undone_choice_keeps_its_outfit_on_screen(site: str, phone: Page) -> None:
+    phone.goto(site)
+    second = phone.locator("#outfit-2")
+    second.scroll_into_view_if_needed()
+    second.get_by_role("button", name="Wear this").click()
+    expect(undo(phone)).to_be_in_viewport()
+
+    undo(phone).click()
+
+    expect(phone.get_by_text("Nothing is marked as worn today.")).to_be_visible()
+    expect(second.get_by_role("button", name="Wear this")).to_be_in_viewport()
+    expect(phone.locator(".stay").get_by_role("button", name="New outfits")).to_be_enabled()
+
+
+def test_on_a_phone_new_outfits_are_undone_from_their_notice(site: str, phone: Page) -> None:
+    phone.goto(site)
+    before = outfits(phone)
+    phone.locator(".stay").get_by_role("button", name="New outfits").click()
+    expect(phone.get_by_text("Here are three new outfits.")).to_be_visible()
+    assert outfits(phone) != before
+
+    undo(phone).click()
+
+    expect(phone.get_by_text("The outfits from before are back.")).to_be_visible()
+    assert outfits(phone) == before
+
+
 def test_three_new_outfits_replace_the_ones_shown(site: str, desktop: Page) -> None:
     desktop.goto(site)
     before = outfits(desktop)
@@ -212,6 +259,40 @@ def test_a_picture_being_drawn_appears_once_it_is_stored(data: Path, desktop: Pa
             expect(desktop.get_by_text(DRAWING)).to_have_count(0)
             assert drawn.evaluate("img => img.decode().then(() => img.naturalWidth)") == 32
             assert len(bfl.submitted) == 3
+
+
+def lose_a_photo(data: Path) -> int:
+    """Curates today and deletes the photo of an item that only one outfit has. Returns the
+    number of that outfit."""
+    app = build_app(data)
+    app.curate_day(date.today())
+    outfits = app.day_view(date.today()).outfits
+    count = Counter(item.id for outfit in outfits for item in outfit.items)
+    lost = next(item for outfit in outfits for item in outfit.items if count[item.id] == 1)
+    for photo in (data / "photos").glob(f"{lost.photo}.*"):
+        photo.unlink()
+    return next(outfit.number for outfit in outfits if lost in outfit.items)
+
+
+def test_a_picture_that_cannot_be_drawn_does_not_hold_up_the_others(
+    data: Path, desktop: Page
+) -> None:
+    broken = lose_a_photo(data)
+    with running() as bfl:
+        bfl.statuses = ["Ready"]
+        bfl.image = picture(7, ".jpg")
+        (data / "settings.json").write_text(json.dumps({"imaging": {"endpoint": bfl.base_url}}))
+        with serving(data, BFL_API_KEY=API_KEY, no_proxy="*") as site:
+            desktop.clock.install()
+            desktop.goto(f"{site}/?outfit={broken}")
+            expect(shown(desktop).get_by_text("Your picture could not be drawn.")).to_be_visible()
+
+            desktop.clock.run_for(10_000)
+
+            # two pictures, each shown in its outfit and in the picker
+            expect(desktop.locator('.art[data-state="ready"]')).to_have_count(4)
+            expect(shown(desktop).get_by_text("Your picture could not be drawn.")).to_be_visible()
+            assert len(bfl.submitted) == 2
 
 
 def test_an_outfit_that_was_not_suggested_is_recorded(site: str, desktop: Page) -> None:

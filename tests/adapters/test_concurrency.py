@@ -3,6 +3,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+import cv2
+import numpy as np
+
 PROCESSES = 4
 ADDS = 10
 
@@ -23,7 +26,9 @@ for n in range({adds}):
 
 def test_items_added_by_processes_at_the_same_time_are_all_kept(tmp_path: Path) -> None:
     photo = tmp_path / "item.png"
-    photo.write_bytes(b"\x89PNG")
+    ok, png = cv2.imencode(".png", np.full((8, 8, 3), 90, dtype=np.uint8))
+    assert ok
+    photo.write_bytes(png.tobytes())
     data = tmp_path / "data"
     script = ADD_ITEMS.format(adds=ADDS)
     workers = [

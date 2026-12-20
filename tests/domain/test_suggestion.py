@@ -7,6 +7,7 @@ from outfit_planner.domain.errors import (
     DomainError,
     InvalidChoice,
     NotEnoughOutfits,
+    NothingToUndo,
 )
 from outfit_planner.domain.outfit import Outfit
 from outfit_planner.domain.suggestion import DailySuggestion
@@ -19,6 +20,9 @@ C = ids("dress", "sneakers")
 D = ids("dress", "boots", "coat")
 E = ids("tee", "shorts", "sneakers")
 F = ids("sweater", "shorts", "boots")
+G = ids("tee", "jeans", "boots")
+H = ids("sweater", "jeans", "sneakers")
+J = ids("dress", "boots")
 
 
 def outfits(*candidates: tuple[ItemId, ...]) -> list[Outfit]:
@@ -146,3 +150,61 @@ def test_wearing_something_else_rejects_every_suggestion() -> None:
 
     assert (day.worn, day.chosen_index) == (Outfit(E), None)
     assert day.rejected == frozenset(outfits(A, B, C))
+
+
+def test_undoing_the_choice_unsettles_the_day_so_it_can_be_rerolled() -> None:
+    day = DailySuggestion.start(context(), [A, B, C]).choose(1)
+
+    undone = day.undo_choice()
+
+    assert (undone.worn, undone.chosen_index) == (None, None)
+    assert undone.rounds == day.rounds
+    assert list(undone.reroll(context(), [D, E, F]).current_round) == outfits(D, E, F)
+
+
+def test_undoing_the_choice_forgets_an_outfit_that_was_not_suggested() -> None:
+    day = DailySuggestion.start(context(), [A, B, C]).wear(Outfit(E))
+
+    assert day.undo_choice().worn is None
+
+
+def test_undoing_a_choice_needs_something_worn() -> None:
+    day = DailySuggestion.start(context(), [A, B, C])
+
+    with pytest.raises(NothingToUndo):
+        day.undo_choice()
+
+
+def test_undoing_a_reroll_shows_the_round_before_and_keeps_what_was_offered() -> None:
+    day = DailySuggestion.start(context(), [A, B, C]).reroll(context(), [D, E, F])
+
+    undone = day.undo_reroll()
+
+    assert list(undone.current_round) == outfits(A, B, C)
+    assert undone.rounds == (day.rounds[0],)
+    assert undone.offered == frozenset(outfits(A, B, C, D, E, F))
+    assert undone.choose(0).rejected == frozenset(outfits(B, C, D, E, F))
+
+
+def test_a_reroll_after_an_undo_draws_past_the_withdrawn_round_and_undoes_back() -> None:
+    day = DailySuggestion.start(context(), [A, B, C]).reroll(context(), [D, E, F])
+
+    again = day.undo_reroll().reroll(context(), [D, E, F, G, H, J])
+
+    assert list(again.current_round) == outfits(G, H, J)
+    assert list(again.undo_reroll().current_round) == outfits(A, B, C)
+    assert again.undo_reroll().offered == frozenset(outfits(A, B, C, D, E, F, G, H, J))
+
+
+def test_undoing_a_reroll_is_refused_once_something_is_worn() -> None:
+    day = DailySuggestion.start(context(), [A, B, C]).reroll(context(), [D, E, F]).choose(0)
+
+    with pytest.raises(AlreadyWorn):
+        day.undo_reroll()
+
+
+def test_undoing_a_reroll_needs_one() -> None:
+    day = DailySuggestion.start(context(), [A, B, C])
+
+    with pytest.raises(NothingToUndo):
+        day.undo_reroll()

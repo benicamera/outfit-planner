@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Container
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from enum import Enum
@@ -11,7 +11,10 @@ from enum import Enum
 from outfit_planner.application.curate_day import load_context
 from outfit_planner.application.ports import (
     ImageStore,
-    RenderJobs,
+    RenderFailed,
+    Rendering,
+    Renders,
+    RenderState,
     SuggestionRepository,
     WardrobeRepository,
 )
@@ -27,8 +30,10 @@ from outfit_planner.domain.wardrobe import ClothingItem
 class ImageState(Enum):
     READY = "ready"
     RENDERING = "rendering"
+    FAILED = "failed"
+    """The last render ended without an image; the next render run starts it again."""
     WAITING = "waiting"
-    """No render under way: none started yet, the last one failed, or no image generator."""
+    """No render under way and none failed: none started yet, or no image generator."""
 
 
 @dataclass(frozen=True)
@@ -83,19 +88,19 @@ class GetDayView:
     suggestions: SuggestionRepository
     wardrobe: WardrobeRepository
     images: ImageStore
-    jobs: RenderJobs
+    renders: Renders
 
     def __call__(self, day: date) -> DayView:
         suggestion = self.suggestions.get(day)
         if suggestion is None:
             raise DayNotFound(str(day))
-        pending = self.jobs.pending()
+        renders = self.renders.all()
         outfits = [
             OutfitView(
                 number,
                 sorted(render.items, key=item_order),
                 render.key,
-                self._image(render.key, pending),
+                self._image(render.key, renders),
                 worn=suggestion.chosen_index == number - 1,
             )
             for number, render in enumerate(self.plan(day).outfits, start=1)
@@ -121,7 +126,13 @@ class GetDayView:
             supply=supply,
         )
 
-    def _image(self, key: OutfitKey, pending: Container[OutfitKey]) -> ImageState:
+    def _image(self, key: OutfitKey, renders: Mapping[OutfitKey, RenderState]) -> ImageState:
         if self.images.get(key) is not None:
             return ImageState.READY
-        return ImageState.RENDERING if key in pending else ImageState.WAITING
+        match renders.get(key):
+            case Rendering():
+                return ImageState.RENDERING
+            case RenderFailed():
+                return ImageState.FAILED
+            case None:
+                return ImageState.WAITING

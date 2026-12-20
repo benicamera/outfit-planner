@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -18,9 +18,10 @@ from outfit_planner.domain.wardrobe import ClothingItem, ItemId
 from tests.builders import DAY, ids, wardrobe, weather
 from tests.fakes import (
     FakeImageGenerator,
+    FixedClock,
     InMemoryImageStore,
     InMemoryPhotoStore,
-    InMemoryRenderJobs,
+    InMemoryRenders,
     InMemorySuggestions,
     InMemoryUserPhoto,
     InMemoryWardrobe,
@@ -49,7 +50,8 @@ class World:
         )
         self.suggestions = InMemorySuggestions()
         self.images = InMemoryImageStore()
-        self.jobs = InMemoryRenderJobs()
+        self.renders = InMemoryRenders()
+        self.clock = FixedClock(DAY)
         self.generator = FakeImageGenerator()
         self.curator = ScriptedCurator([A, B, C, D, E, F, G, H, J])
         self.plan = PlanDayRenders(self.wardrobe, self.suggestions, InMemoryUserPhoto())
@@ -64,14 +66,17 @@ class World:
     def view(self, day: date = DAY) -> DayView:
         supply = GetDaySupply(self.wardrobe, self.suggestions)
         return GetDayView(
-            self.plan, supply, self.suggestions, self.wardrobe, self.images, self.jobs
+            self.plan, supply, self.suggestions, self.wardrobe, self.images, self.renders
         )(day)
 
     def start_renders(self) -> None:
-        RenderDayImages(self.plan, self.photos, self.generator, self.images, self.jobs)(DAY)
+        RenderDayImages(
+            self.plan, self.photos, self.generator, self.images, self.renders, self.clock
+        )(DAY)
 
     def collect(self) -> None:
-        CollectImages(self.generator, self.images, self.jobs)()
+        timeout = timedelta(minutes=30)
+        CollectImages(self.generator, self.images, self.renders, self.clock, timeout)()
 
 
 def names(items: list[ClothingItem]) -> list[str]:
@@ -116,15 +121,18 @@ def test_images_wait_until_their_render_starts_and_are_ready_once_collected() ->
     assert [outfit.image for outfit in ready.outfits] == [ImageState.READY] * 3
 
 
-def test_an_image_whose_render_failed_waits_again() -> None:
+def test_an_image_whose_render_failed_is_failed_until_it_starts_again() -> None:
     world = World()
     world.generator.failing = {frozenset(B)}
     world.start_renders()
-
     world.collect()
+    failed = world.view()
 
-    images = [outfit.image for outfit in world.view().outfits]
-    assert images == [ImageState.READY, ImageState.WAITING, ImageState.READY]
+    world.start_renders()
+
+    images = [outfit.image for outfit in failed.outfits]
+    assert images == [ImageState.READY, ImageState.FAILED, ImageState.READY]
+    assert world.view().outfits[1].image == ImageState.RENDERING
 
 
 def test_a_chosen_outfit_is_worn_and_ends_the_rerolls() -> None:

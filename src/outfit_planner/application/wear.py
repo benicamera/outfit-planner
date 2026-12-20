@@ -29,6 +29,18 @@ class ChooseOutfit:
 
 
 @dataclass(frozen=True)
+class UndoChoice:
+    """Forgets what was worn on the day, chosen or recorded, so the day is unsettled again."""
+
+    suggestions: SuggestionRepository
+
+    def __call__(self, day: date) -> DailySuggestion:
+        undone = _load(self.suggestions, day).undo_choice()
+        self.suggestions.save(undone)
+        return undone
+
+
+@dataclass(frozen=True)
 class RecordWornOutfit:
     """Records an outfit the user wore that was not suggested. Retired items are allowed."""
 
