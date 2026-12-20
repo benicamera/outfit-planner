@@ -94,6 +94,11 @@ IMAGING_ROWS = {
         "Render timeout (min)",
         "A picture still not drawn after this long counts as failed.",
     ),
+    "daily_budget_credits": (
+        "Daily budget (credits)",
+        "No picture starts once today's pictures cost this much. BFL bills 100 credits per "
+        "US dollar.",
+    ),
     "prompt_upsampling": ("Let the model expand the prompt", ""),
     "scene_from_appointments": (
         "Set each image in a scene for the day's appointments",

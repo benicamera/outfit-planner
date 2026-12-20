@@ -218,6 +218,37 @@ def test_a_picture_whose_item_photo_is_gone_could_not_be_drawn_and_the_others_ar
     assert len(bfl.submitted) == 2
 
 
+def test_reloading_today_does_not_submit_a_moderated_picture_again(
+    items: dict[str, ClothingItem], data: Path, bfl: FakeBfl
+) -> None:
+    bfl.statuses = ["Request Moderated"]
+    client = create_app(data).test_client()
+    _page(client)
+    states = client.get("/images/status").get_json()
+
+    pages = [text(_page(client)) for _ in range(6)]
+
+    assert sorted(states.values()) == ["failed"] * 3
+    assert all(page.count("Your picture could not be drawn.") == 3 for page in pages)
+    assert len(bfl.submitted) == 3
+
+
+def test_once_an_outfit_is_worn_the_others_are_not_drawn(
+    items: dict[str, ClothingItem], data: Path, bfl: FakeBfl
+) -> None:
+    bfl.statuses = ["Pending"]
+    app = build_app(data)
+    app.curate_day(date.today())
+    app.choose_outfit(date.today(), 1)
+    client = create_app(data).test_client()
+
+    page = text(_page(client))
+
+    assert page.count("This picture is not drawn, because you wore another outfit today.") == 2
+    assert page.count("Your picture is being drawn.") == 1
+    assert len(bfl.submitted) == 1
+
+
 def test_a_stored_picture_is_shown_and_served(
     client: FlaskClient, items: dict[str, ClothingItem], data: Path
 ) -> None:

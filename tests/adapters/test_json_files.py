@@ -8,11 +8,18 @@ import pytest
 from outfit_planner.adapters.outbound.persistence.json_files import (
     LONG_AGO,
     CorruptStore,
+    JsonCosts,
     JsonRenders,
     JsonSuggestions,
     JsonWardrobe,
 )
-from outfit_planner.application.ports import FailureReason, RenderFailed, Rendering, RenderJob
+from outfit_planner.application.ports import (
+    Charge,
+    FailureReason,
+    RenderFailed,
+    Rendering,
+    RenderJob,
+)
 from outfit_planner.domain.context import Appointment, DailyWeather
 from outfit_planner.domain.curation import RuleBasedCurator
 from outfit_planner.domain.errors import ItemNotFound
@@ -200,7 +207,7 @@ JOB = RenderJob("https://api.bfl.ai/v1/get_result?id=1")
 
 def test_renders_under_way_and_failed_are_kept_until_removed(tmp_path: Path) -> None:
     path = tmp_path / "renders.json"
-    failed = RenderFailed(FailureReason.TIMED_OUT, "no image after 30 minutes", STARTED)
+    failed = RenderFailed(FailureReason.MODERATED, "BFL ended the task", STARTED, attempts=2)
     JsonRenders(path).put(OutfitKey("a"), Rendering(JOB, STARTED))
     JsonRenders(path).put(OutfitKey("b"), Rendering(JOB, STARTED))
     JsonRenders(path).put(OutfitKey("b"), failed)
@@ -211,6 +218,15 @@ def test_renders_under_way_and_failed_are_kept_until_removed(tmp_path: Path) -> 
 
     assert kept == {OutfitKey("a"): Rendering(JOB, STARTED), OutfitKey("b"): failed}
     assert JsonRenders(path).all() == {OutfitKey("b"): failed}
+
+
+def test_a_render_saved_without_its_attempts_is_the_first(tmp_path: Path) -> None:
+    failed = {"failed": "no_image", "detail": "", "at": STARTED.isoformat()}
+    (tmp_path / "renders.json").write_text(json.dumps({"a": failed}), encoding="utf-8")
+
+    assert JsonRenders(tmp_path / "renders.json").all() == {
+        OutfitKey("a"): RenderFailed(FailureReason.NO_IMAGE, "", STARTED, attempts=1)
+    }
 
 
 def test_no_render_file_is_no_render_at_all(tmp_path: Path) -> None:
@@ -240,6 +256,37 @@ def test_a_render_file_that_does_not_decode_is_corrupt(tmp_path: Path, text: str
 
     with pytest.raises(CorruptStore, match=r"renders\.json"):
         JsonRenders(tmp_path / "renders.json").all()
+
+
+def test_charges_are_kept_and_listed_by_day(tmp_path: Path) -> None:
+    path = tmp_path / "costs.json"
+    first = Charge(DAY, STARTED, OutfitKey("a"), 4.5)
+    unknown = Charge(DAY, STARTED, OutfitKey("b"), None)
+    later = Charge(DAY + timedelta(days=1), STARTED + timedelta(days=1), OutfitKey("a"), 9.0)
+
+    for charge in (first, unknown, later):
+        JsonCosts(path).add(charge)
+
+    assert JsonCosts(path).charges_on(DAY) == [first, unknown]
+    assert JsonCosts(path).charges_on(DAY + timedelta(days=1)) == [later]
+    assert json.loads(path.read_text(encoding="utf-8"))[0] == {
+        "day": DAY.isoformat(),
+        "at": STARTED.isoformat(),
+        "outfit": "a",
+        "credits": 4.5,
+    }
+
+
+def test_no_cost_file_is_no_charge_at_all(tmp_path: Path) -> None:
+    assert JsonCosts(tmp_path / "costs.json").charges_on(DAY) == []
+
+
+@pytest.mark.parametrize("text", ["{}", "[1]", '[{"day": "2026-12-17"}]', "["])
+def test_a_cost_file_that_does_not_decode_is_corrupt(tmp_path: Path, text: str) -> None:
+    (tmp_path / "costs.json").write_text(text, encoding="utf-8")
+
+    with pytest.raises(CorruptStore, match=r"costs\.json"):
+        JsonCosts(tmp_path / "costs.json").charges_on(DAY)
 
 
 def _on(day: DailySuggestion, offset: int) -> DailySuggestion:

@@ -14,7 +14,12 @@ from outfit_planner.adapters.outbound.imaging.bfl_flux import (
     assign_references,
     build_prompt,
 )
-from outfit_planner.application.ports import Image, ImageGenerationFailed, RenderJob
+from outfit_planner.application.ports import (
+    Image,
+    ImageGenerationFailed,
+    ImageModerated,
+    RenderJob,
+)
 from outfit_planner.domain.errors import InvalidSettings
 from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode, ItemDetails
 from tests.adapters.fake_bfl import (
@@ -55,7 +60,7 @@ def render(
     checks: int = 20,
 ) -> Image:
     """Starts the render and checks it as a scheduler would, at most `checks` times."""
-    job = flux.start(items, occasion, person)
+    job = flux.start(items, occasion, person).job
     for _ in range(checks):
         image = flux.check(job)
         if image is not None:
@@ -201,7 +206,7 @@ def test_the_model_and_size_come_from_the_settings(bfl: FakeBfl) -> None:
 
 
 def test_start_submits_and_returns_without_polling(bfl: FakeBfl) -> None:
-    job = generator(bfl).start(outfit())
+    job = generator(bfl).start(outfit()).job
 
     assert job == f"{bfl.base_url}/v1/get_result?id={TASK}"
     assert len(bfl.submitted) == 1
@@ -211,7 +216,7 @@ def test_start_submits_and_returns_without_polling(bfl: FakeBfl) -> None:
 def test_each_check_asks_once_with_the_key_and_downloads_without_it(bfl: FakeBfl) -> None:
     bfl.statuses = ["Pending", "Reasoning", "Generating", "Ready"]
     flux = generator(bfl)
-    job = flux.start(outfit())
+    job = flux.start(outfit()).job
 
     answers = [flux.check(job) for _ in range(4)]
 
@@ -247,6 +252,24 @@ def test_a_task_that_ends_without_an_image_fails(bfl: FakeBfl, status: str) -> N
         render(generator(bfl), outfit())
 
     assert bfl.download_keys == []
+
+
+@pytest.mark.parametrize("status", ["Request Moderated", "Content Moderated"])
+def test_a_moderated_task_says_so(bfl: FakeBfl, status: str) -> None:
+    bfl.statuses = [status]
+
+    with pytest.raises(ImageModerated, match=status):
+        render(generator(bfl), outfit())
+
+
+@pytest.mark.parametrize("status", ["Error", "Task not found", "No Card Generated", "Failed"])
+def test_a_task_that_fails_otherwise_is_not_moderated(bfl: FakeBfl, status: str) -> None:
+    bfl.statuses = [status]
+
+    with pytest.raises(ImageGenerationFailed) as failure:
+        render(generator(bfl), outfit())
+
+    assert not isinstance(failure.value, ImageModerated)
 
 
 def test_a_failed_task_reports_bfls_reason(bfl: FakeBfl) -> None:
@@ -307,7 +330,7 @@ def test_rate_limits_server_errors_and_lost_answers_mean_check_again_later(
         Reply(200, b"<html>Bad Gateway</html>"),
     ]
     flux = generator(bfl)
-    job = flux.start(outfit())
+    job = flux.start(outfit()).job
 
     assert [flux.check(job) for _ in range(3)] == [None, None, None]
     assert render(flux, outfit()).data == JPEG
@@ -355,7 +378,7 @@ def test_a_download_that_fails_for_now_is_tried_at_the_next_check(bfl: FakeBfl) 
     bfl.statuses = ["Ready"]
     bfl.download_replies = [reply(503, {"detail": "busy"})]
     flux = generator(bfl)
-    job = flux.start(outfit())
+    job = flux.start(outfit()).job
 
     assert flux.check(job) is None
     assert flux.check(job) == Image(JPEG, "image/jpeg")
@@ -504,3 +527,15 @@ def test_the_cost_of_a_task_is_logged(bfl: FakeBfl, caplog: pytest.LogCaptureFix
         render(generator(bfl), outfit())
 
     assert "4.5 credits, 3.1 input MP, 0.79 output MP" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("extra", "credits"),
+    [({"cost": 4.5}, 4.5), ({"cost": 9}, 9.0), ({}, None), ({"cost": "4.5"}, None)],
+)
+def test_start_reports_the_cost_bfl_bills(
+    bfl: FakeBfl, extra: dict[str, object], credits: float | None
+) -> None:
+    bfl.submit_extra = extra
+
+    assert generator(bfl).start(outfit()).credits == credits

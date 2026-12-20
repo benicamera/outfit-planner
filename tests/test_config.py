@@ -102,6 +102,8 @@ def test_whole_numbers_are_accepted_for_weights() -> None:
         {"imaging": {"render_timeout_min": 0}},
         {"imaging": {"render_timeout_min": 1441}},
         {"imaging": {"render_timeout_min": 10.5}},
+        {"imaging": {"daily_budget_credits": -1}},
+        {"imaging": {"daily_budget_credits": "100"}},
         {"imaging": {"max_references": 9}},
         {"imaging": {"scenes": {"business": 1}}},
         {"imaging": {"scenes": {"party": "on a dance floor"}}},
@@ -156,6 +158,7 @@ def test_the_imaging_section_is_read() -> None:
             "prompt_upsampling": True,
             "request_timeout_s": 60,
             "render_timeout_min": 45,
+            "daily_budget_credits": 250,
             "scene_from_appointments": True,
             "scenes": {"business": "in a glass meeting room"},
         }
@@ -169,6 +172,7 @@ def test_the_imaging_section_is_read() -> None:
         prompt_upsampling=True,
         request_timeout_s=60.0,
         render_timeout_min=45,
+        daily_budget_credits=250.0,
         scene_from_appointments=True,
         scenes={"business": "in a glass meeting room"},
     )

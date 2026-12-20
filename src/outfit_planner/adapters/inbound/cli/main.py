@@ -31,6 +31,7 @@ from outfit_planner.application.ports import (
     SourceUnavailable,
     WardrobeRepository,
 )
+from outfit_planner.application.render_day_images import tried_again
 from outfit_planner.application.wardrobe import item_order
 from outfit_planner.bootstrap import App, build_app
 from outfit_planner.domain.errors import DayNotFound, DomainError, ItemNotFound
@@ -160,8 +161,11 @@ def _images(app: App, args: argparse.Namespace) -> str:
             shown = str(path)
         elif isinstance(state, Rendering):
             shown = "pending, rendering"
+        elif not render.wanted:
+            shown = "not drawn: another outfit was worn"
         elif isinstance(state, RenderFailed):
-            shown = f"failed: {state.detail}; `render` tries again"
+            again = "`render` tries again" if tried_again(state) else "not tried again"
+            shown = f"failed: {state.detail}; {again}"
         else:
             shown = "pending, not started: run `render`"
         lines.append(f"{number}. {names}: {shown}")

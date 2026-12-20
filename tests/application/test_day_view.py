@@ -19,6 +19,7 @@ from tests.builders import DAY, ids, wardrobe, weather
 from tests.fakes import (
     FakeImageGenerator,
     FixedClock,
+    InMemoryCosts,
     InMemoryImageStore,
     InMemoryPhotoStore,
     InMemoryRenders,
@@ -70,7 +71,14 @@ class World:
 
     def start_renders(self) -> None:
         RenderDayImages(
-            self.plan, self.photos, self.generator, self.images, self.renders, self.clock
+            self.plan,
+            self.photos,
+            self.generator,
+            self.images,
+            self.renders,
+            self.clock,
+            InMemoryCosts(),
+            daily_budget=100,
         )(DAY)
 
     def collect(self) -> None:
@@ -142,6 +150,24 @@ def test_a_chosen_outfit_is_worn_and_ends_the_rerolls() -> None:
 
     assert [outfit.worn for outfit in view.outfits] == [False, True, False]
     assert (view.can_reroll, view.worn_elsewhere) == (False, None)
+
+
+def test_once_an_outfit_is_worn_the_others_without_a_picture_are_skipped() -> None:
+    world = World()
+    world.generator.checks_needed = 2
+    world.start_renders()
+    world.collect()
+    world.generator.failing = {frozenset(C)}
+    ChooseOutfit(world.suggestions)(DAY, 1)
+
+    under_way = world.view()
+    world.collect()
+    done = world.view()
+
+    images = [outfit.image for outfit in under_way.outfits]
+    assert images == [ImageState.RENDERING] * 3
+    images = [outfit.image for outfit in done.outfits]
+    assert images == [ImageState.READY, ImageState.READY, ImageState.SKIPPED]
 
 
 def test_an_outfit_worn_from_outside_the_round_is_shown_apart() -> None:
