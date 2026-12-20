@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -82,6 +83,7 @@ def test_a_retired_item_is_kept_but_not_active(tmp_path: Path) -> None:
 
     fresh = JsonWardrobe(path)
     assert fresh.active_items() == [jeans]
+    assert fresh.retired_items() == [tee.retire()]
     assert fresh.get_many([tee.id, jeans.id]) == [tee.retire(), jeans]
 
 
@@ -172,10 +174,34 @@ def test_an_unsaved_day_is_none_and_no_folder_is_no_history(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(
     "text",
-    ["{", '{"rounds": []}', '{"rounds": [[["a"]]], "weather": null}', "[]"],
+    ["", "{", '{"rounds": []}', '{"rounds": [[["a"]]], "weather": null}', "[]"],
 )
-def test_a_day_file_that_does_not_decode_is_corrupt(tmp_path: Path, text: str) -> None:
+def test_a_day_file_that_does_not_decode_is_moved_aside_and_the_day_is_unsaved(
+    tmp_path: Path, text: str, caplog: pytest.LogCaptureFixture
+) -> None:
     (tmp_path / "2026-12-17.json").write_text(text, encoding="utf-8")
+
+    assert JsonSuggestions(tmp_path).get(DAY) is None
+
+    [aside] = tmp_path.iterdir()
+    assert re.fullmatch(r"2026-12-17\.json\.\w+\.damaged", aside.name)
+    assert aside.read_text(encoding="utf-8") == text
+    assert aside.name in caplog.text
+
+
+def test_a_damaged_earlier_day_leaves_the_rest_of_the_history(tmp_path: Path) -> None:
+    suggestions = JsonSuggestions(tmp_path)
+    for offset in (-3, -1):
+        suggestions.save(_on(a_day(), offset))
+    (tmp_path / "2026-12-15.json").write_bytes(b"")
+
+    history = JsonSuggestions(tmp_path).history_before(DAY)
+
+    assert [day.day for day in history] == [DAY - timedelta(days=3), DAY - timedelta(days=1)]
+
+
+def test_a_day_file_that_cannot_be_read_is_corrupt(tmp_path: Path) -> None:
+    (tmp_path / "2026-12-17.json").mkdir()
 
     with pytest.raises(CorruptStore, match=r"2026-12-17\.json"):
         JsonSuggestions(tmp_path).get(DAY)

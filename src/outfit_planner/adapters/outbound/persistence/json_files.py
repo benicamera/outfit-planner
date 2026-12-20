@@ -2,13 +2,17 @@
 
 The wardrobe is one file, an object keyed by item id. Each day is its own file, named by
 its date. Categories are stored by value and dress codes by lower-case name, dates and
-times in ISO 8601. Every write replaces a whole file at once.
+times in ISO 8601. Every write replaces a whole file at once. A day file that does not
+decode is moved aside with a warning, so one damaged day never blocks the others.
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
+import tempfile
 from collections.abc import Callable, Collection
 from datetime import date, datetime
 from pathlib import Path
@@ -30,11 +34,17 @@ from outfit_planner.domain.wardrobe import (
     WashCycle,
 )
 
+logger = logging.getLogger(__name__)
+
 DAY_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.json")
 
 
 class CorruptStore(Exception):
-    """A stored file does not decode."""
+    """A stored file cannot be read or does not decode."""
+
+
+class _Undecodable(CorruptStore):
+    """A stored file was read but does not decode: it is empty, cut short or not a store."""
 
 
 class JsonWardrobe:
@@ -45,6 +55,9 @@ class JsonWardrobe:
 
     def active_items(self) -> list[ClothingItem]:
         return [item for item in self._load().values() if not item.retired]
+
+    def retired_items(self) -> list[ClothingItem]:
+        return [item for item in self._load().values() if item.retired]
 
     def get_many(self, ids: Collection[ItemId]) -> list[ClothingItem]:
         items = self._load()
@@ -114,7 +127,17 @@ def _day_of(path: Path) -> date | None:
 
 
 def _read_day(path: Path) -> DailySuggestion | None:
-    return _read(path, lambda raw: _decode_day(date.fromisoformat(path.stem), raw))
+    """The stored day, or None when there is none. A file that does not decode is moved to a
+    name of its own beside it, which is not a day's name, so the day reads as never curated
+    and the file is kept for the user to look at."""
+    try:
+        return _read(path, lambda raw: _decode_day(date.fromisoformat(path.stem), raw))
+    except _Undecodable as error:
+        handle, aside = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".damaged")
+        os.close(handle)
+        path.replace(aside)
+        logger.warning("%s; moved it to %s and went on without that day", error, aside)
+        return None
 
 
 def _read[T](path: Path, decode: Callable[[object], T]) -> T | None:
@@ -128,7 +151,7 @@ def _read[T](path: Path, decode: Callable[[object], T]) -> T | None:
     try:
         return decode(json.loads(data))
     except (ValueError, KeyError, TypeError, RecursionError, DomainError) as error:
-        raise CorruptStore(f"cannot read {path}: {error!r}") from error
+        raise _Undecodable(f"cannot read {path}: {error!r}") from error
 
 
 def _write(path: Path, value: object) -> None:

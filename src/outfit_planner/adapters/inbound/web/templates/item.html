@@ -1,16 +1,30 @@
 {% extends "base.html" %}
-{% block title %}Add an item{% endblock %}
+{% block title %}{% if item %}Edit {{ item.details.name }}{% else %}Add an item{% endif %}{% endblock %}
 {% block main %}
 <div class="page">
+{% if item %}
+<h1>Edit {{ item.details.name }}</h1>
+{% else %}
 <h1>Add an item</h1>
 <p class="lead">Every item needs a photo. It shows the item in the wardrobe and guides the pictures of your outfits.</p>
+{% endif %}
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-<form class="form" method="post" action="{{ url_for('add_item') }}" enctype="multipart/form-data">
+<form class="form" method="post" action="{{ url_for('revise_item', item_id=item.id) if item else url_for('add_item') }}" enctype="multipart/form-data">
+{% if item %}
+<input type="hidden" name="type" value="{{ back }}">
+<div class="field">
+<img class="current-photo" src="{{ url_for('photo', ref=item.photo) }}" alt="Current photo of {{ item.details.name }}">
+<label for="photo">New photo</label>
+<input id="photo" name="photo" type="file" accept="{{ accept }}" aria-describedby="photo-hint">
+<small id="photo-hint">{% if error %}If you chose a new photo, choose it again. {% endif %}Leave it empty to keep the current photo.</small>
+</div>
+{% else %}
 <div class="field">
 <label for="photo">Photo</label>
 <input id="photo" name="photo" type="file" accept="{{ accept }}" required>
 {% if error %}<small>Choose the photo again.</small>{% endif %}
 </div>
+{% endif %}
 <div class="field">
 <label for="name">Name</label>
 <input id="name" name="name" type="text" value="{{ form.get('name', '') }}" required>
@@ -54,8 +68,8 @@
 <small>Leave both empty for items that never go to the wash, such as shoes.</small>
 </fieldset>
 <div class="actions">
-<button class="button">Add item</button>
-<a href="{{ url_for('wardrobe') }}">Cancel</a>
+<button class="button">{% if item %}Save changes{% else %}Add item{% endif %}</button>
+<a href="{{ url_for('wardrobe', type=back or None) }}">Cancel</a>
 </div>
 </form>
 </div>

@@ -20,11 +20,14 @@ from werkzeug.test import TestResponse
 
 from outfit_planner.adapters.inbound.web.app import create_app
 from outfit_planner.adapters.inbound.web.format import long_date, short_date
+from outfit_planner.adapters.outbound.imaging.shrink import STORED_MAX_PIXELS
+from outfit_planner.adapters.outbound.storage import files
 from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.ports import Image
 from outfit_planner.bootstrap import build_app
 from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode, ItemDetails
 from tests.adapters.fake_bfl import API_KEY, FakeBfl, running
+from tests.builders import oversized_png
 
 WARDROBE = [
     ("tee", Category.TOP, 1, False),
@@ -448,6 +451,58 @@ def test_a_choice_waits_until_no_command_holds_the_folder(
     assert _worn(data) == sorted(_outfits(data)[0])
 
 
+def test_a_page_says_busy_while_a_command_holds_the_folder_too_long(
+    client: FlaskClient, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(files, "LOCK_TIMEOUT_S", 0.2)
+
+    with folder_lock(data):
+        response = client.get("/wardrobe?type=shoes")
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "5"
+    assert "Busy for a moment" in text(response.get_data(as_text=True))
+    assert 'href="/wardrobe?type=shoes"' in response.get_data(as_text=True)
+
+
+def test_a_damaged_day_file_of_today_is_curated_again(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    (data / "days").mkdir()
+    (data / "days" / f"{date.today().isoformat()}.json").write_text('{"rounds": [', "utf-8")
+
+    page = text(_page(client))
+
+    outfits = _outfits(data)
+    assert len(outfits) == 3
+    for number, names in enumerate(outfits, start=1):
+        assert f"Outfit {number} of 3 {' '.join(names)}" in page
+
+
+def test_a_damaged_wardrobe_file_is_named_on_a_friendly_error_page(
+    client: FlaskClient, data: Path
+) -> None:
+    (data / "wardrobe.json").write_text("not json", encoding="utf-8")
+
+    response = client.get("/")
+
+    assert response.status_code == 500
+    page = text(response.get_data(as_text=True))
+    assert "Something went wrong" in page
+    assert "wardrobe.json" in page
+
+
+def test_an_unexpected_error_shows_a_friendly_page(client: FlaskClient, data: Path) -> None:
+    (data / "photos").write_text("not a folder", encoding="utf-8")
+
+    response = _post(client, "/wardrobe/add", _add_form())
+
+    assert response.status_code == 500
+    page = text(response.get_data(as_text=True))
+    assert "Something went wrong" in page
+    assert "outfit-planner serve shows what happened" in page
+
+
 def test_the_status_of_the_pictures_follows_their_renders(
     items: dict[str, ClothingItem], data: Path, bfl: FakeBfl
 ) -> None:
@@ -506,6 +561,7 @@ def test_the_wardrobe_shows_every_item_with_its_photo(
         ("top", ["sweater", "tee"]),
         ("one-piece", ["dress"]),
         ("wash", []),
+        ("retired", []),
         ("nonsense", [name for name, *_ in WARDROBE]),
     ],
 )
@@ -535,13 +591,32 @@ def test_an_item_is_added_with_its_photo(client: FlaskClient, data: Path) -> Non
     assert client.get(f"/photos/{shirt.photo}").data == _png(12)
 
 
+def test_a_large_photo_is_stored_shrunk(client: FlaskClient, data: Path) -> None:
+    ok, large = cv2.imencode(".png", np.full((3000, 2000, 3), 90, dtype=np.uint8))
+    assert ok
+    photo = (io.BytesIO(large.tobytes()), "shirt.png", "image/png")
+
+    client.post("/wardrobe/add", data=_add_form(photo=photo), headers=SAME_SITE)
+
+    [shirt] = build_app(data).wardrobe.active_items()
+    served = client.get(f"/photos/{shirt.photo}")
+    pixels = cv2.imdecode(np.frombuffer(served.data, np.uint8), cv2.IMREAD_COLOR)
+    assert served.mimetype == "image/jpeg"
+    assert pixels is not None
+    assert pixels.shape[0] * pixels.shape[1] <= STORED_MAX_PIXELS
+
+
 @pytest.mark.parametrize(
     ("fields", "refusal"),
     [
         ({"photo": None}, "Choose a photo of the item."),
         (
-            {"photo": (io.BytesIO(b"avif"), "shirt.avif", "image/avif")},
-            "The photo must be a BMP, JPEG, PNG, TIFF or WEBP image.",
+            {"photo": (io.BytesIO(b"hi\n"), "shirt.png", "image/png")},
+            "The photo is not a BMP, JPEG, PNG, TIFF or WEBP image.",
+        ),
+        (
+            {"photo": (io.BytesIO(oversized_png()), "shirt.png", "image/png")},
+            "The photo has more than 64 megapixels; save a smaller copy.",
         ),
         ({"dress_code": None}, "An item must suit at least one dress code."),
         ({"category": "hat"}, "Choose the kind of item."),
@@ -573,6 +648,126 @@ def test_a_retired_item_leaves_the_wardrobe(
     assert _headings(page) == ["sneakers"]
 
 
+def _stored(data: Path, item: ClothingItem) -> ClothingItem:
+    [stored] = build_app(data).wardrobe.get_many([item.id])
+    return stored
+
+
+def test_the_edit_page_is_filled_in_with_the_item(
+    client: FlaskClient, items: dict[str, ClothingItem]
+) -> None:
+    coat = items["coat"]
+
+    page = _page(client, f"/wardrobe/{coat.id}/edit?type=outerwear")
+
+    assert "Edit coat" in text(page)
+    assert f'src="/photos/{coat.photo}"' in page
+    assert 'name="name" type="text" value="coat"' in page
+    assert '<option value="outerwear" selected>' in page
+    assert '<option value="4" selected>' in page
+    assert re.findall(r'value="(\w+)" checked', page) == ["casual"]
+    assert 'name="waterproof" checked' in page
+    assert 'name="type" value="outerwear"' in page
+
+
+def test_an_edited_item_keeps_its_photo_unless_a_new_one_is_chosen(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    tee = items["tee"]
+    form = _add_form(name="White tee", category="top", warmth="2", photo=None, type="top")
+
+    saved = _post(client, f"/wardrobe/{tee.id}/edit", form)
+    page = _page(client, saved.location)
+    edited = _stored(data, tee)
+    _post(client, f"/wardrobe/{tee.id}/edit", form | {"photo": (io.BytesIO(_png(14)), "t.png")})
+    rephotographed = _stored(data, tee)
+
+    assert (saved.status_code, saved.location) == (302, "/wardrobe?type=top")
+    assert "Saved White tee." in text(page)
+    assert sorted(_headings(page)) == ["White tee", "sweater"]
+    assert (edited.details.name, edited.details.warmth, edited.photo) == ("White tee", 2, tee.photo)
+    assert edited.details.colors == ("white", "blue")
+    assert edited.details.dress_codes == {DressCode.CASUAL, DressCode.SMART_CASUAL}
+    assert client.get(f"/photos/{rephotographed.photo}").data == _png(14)
+    assert rephotographed.details == edited.details
+
+
+def test_saving_the_edit_page_unchanged_changes_nothing(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    coat = items["coat"]
+    form: dict[str, object] = {
+        "name": "coat",
+        "category": "outerwear",
+        "warmth": "4",
+        "dress_code": "casual",
+        "waterproof": "on",
+    }
+
+    saved = _post(client, f"/wardrobe/{coat.id}/edit", form)
+
+    assert saved.status_code == 302
+    assert _stored(data, coat) == coat
+
+
+@pytest.mark.parametrize(
+    ("fields", "refusal"),
+    [
+        (
+            {"photo": (io.BytesIO(b"avif"), "shirt.avif", "image/avif")},
+            "The photo must be a BMP, JPEG, PNG, TIFF or WEBP image.",
+        ),
+        ({"dress_code": None}, "An item must suit at least one dress code."),
+        ({"warmth": "9"}, "Warmth must be 1 to 5, got 9."),
+        ({"name": "  "}, "An item needs a name."),
+    ],
+)
+def test_an_edit_that_cannot_be_saved_is_refused_on_the_form(
+    client: FlaskClient,
+    items: dict[str, ClothingItem],
+    data: Path,
+    fields: dict[str, object],
+    refusal: str,
+) -> None:
+    tee = items["tee"]
+
+    response = _post(client, f"/wardrobe/{tee.id}/edit", _add_form(photo=None) | fields)
+
+    page = response.get_data(as_text=True)
+    assert response.status_code == 400
+    assert refusal in text(page)
+    assert 'value="white, blue "' in page
+    assert _stored(data, tee) == tee
+
+
+def test_the_edit_page_of_an_unknown_item_is_not_found(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    assert client.get(f"/wardrobe/{'0' * 32}/edit").status_code == 404
+    assert client.get("/wardrobe/..%2Fwardrobe/edit").status_code == 404
+    assert _post(client, f"/wardrobe/{'0' * 32}/edit", _add_form()).status_code == 404
+
+
+def test_a_retired_item_is_listed_apart_and_can_be_restored(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    boots = items["boots"]
+    _post(client, f"/wardrobe/{boots.id}/retire")
+
+    retired = _page(client, "/wardrobe?type=retired")
+    restored = _post(client, f"/wardrobe/{boots.id}/restore", {"type": "retired"})
+    after = _page(client, restored.location)
+
+    assert _headings(retired) == ["boots"]
+    assert "7 items." in text(retired)
+    assert "Restore" in text(retired)
+    assert restored.location == "/wardrobe?type=retired"
+    assert "Restored boots. It can be suggested again." in text(after)
+    assert "Nothing is retired." in text(after)
+    assert _stored(data, boots) == boots
+    assert "8 items." in text(after)
+
+
 def test_a_washed_item_is_in_the_wash_for_its_days(client: FlaskClient, data: Path) -> None:
     client.post("/wardrobe/add", data=_add_form(wash_wears="3", wash_days="3"), headers=SAME_SITE)
     [shirt] = build_app(data).wardrobe.active_items()
@@ -597,7 +792,7 @@ def test_an_item_without_a_wash_cycle_is_not_washed(
     assert "In the wash until" not in text(page)
 
 
-@pytest.mark.parametrize("action", ["retire", "wash"])
+@pytest.mark.parametrize("action", ["retire", "restore", "wash"])
 def test_an_item_id_that_is_malformed_or_unknown_changes_nothing(
     client: FlaskClient, items: dict[str, ClothingItem], data: Path, action: str
 ) -> None:

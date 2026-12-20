@@ -493,7 +493,7 @@ def test_big_photos_are_shrunk_before_they_are_sent(bfl: FakeBfl) -> None:
 def test_a_photo_that_is_no_image_is_not_submitted(bfl: FakeBfl) -> None:
     items = [(clothing, Image(b"not an image", "image/jpeg")) for clothing, _ in outfit()]
 
-    with pytest.raises(ImageGenerationFailed, match="not readable"):
+    with pytest.raises(ImageGenerationFailed, match="reference photo is not a"):
         render(generator(bfl), items)
 
     assert bfl.submitted == []

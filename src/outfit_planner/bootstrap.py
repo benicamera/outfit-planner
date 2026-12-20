@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import tempfile
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -23,6 +22,7 @@ from outfit_planner.adapters.outbound.storage.files import (
     FileImageStore,
     FilePhotoStore,
     FileUserPhoto,
+    write_atomically,
 )
 from outfit_planner.adapters.outbound.weather.open_meteo import NoWeather, OpenMeteoWeather
 from outfit_planner.application.curate_day import CurateDay
@@ -48,7 +48,9 @@ from outfit_planner.application.wardrobe import (
     AddItem,
     GetWardrobeView,
     RetireItem,
+    ReviseItem,
     SetUserPhoto,
+    UnretireItem,
     WashItem,
 )
 from outfit_planner.application.wear import ChooseOutfit, RecordWornOutfit
@@ -89,7 +91,9 @@ class App:
     choose_outfit: ChooseOutfit
     record_worn_outfit: RecordWornOutfit
     add_item: AddItem
+    revise_item: ReviseItem
     retire_item: RetireItem
+    unretire_item: UnretireItem
     wash_item: WashItem
     set_user_photo: SetUserPhoto
     plan_day_renders: PlanDayRenders
@@ -144,7 +148,9 @@ def build_app(data_dir: Path) -> App:
         choose_outfit=ChooseOutfit(suggestions),
         record_worn_outfit=RecordWornOutfit(suggestions, wardrobe),
         add_item=AddItem(wardrobe, photos),
+        revise_item=ReviseItem(wardrobe, photos),
         retire_item=RetireItem(wardrobe),
+        unretire_item=UnretireItem(wardrobe),
         wash_item=WashItem(wardrobe),
         set_user_photo=SetUserPhoto(user_photo),
         plan_day_renders=plan,
@@ -201,21 +207,13 @@ def secret_state(data_dir: Path, secret: Secret) -> SecretState:
 
 
 def store_secret(data_dir: Path, secret: Secret, value: str | None) -> None:
-    """Saves the secret to its file, readable by the user only, or removes the file for None.
-    The file is written whole under a temporary name, so a crash never leaves half of it."""
+    """Saves the secret to its file, written whole and readable by the user only, or removes
+    the file for None."""
     path = data_dir / secret.filename
     if value is None:
         path.unlink(missing_ok=True)
         return
-    data_dir.mkdir(parents=True, exist_ok=True)
-    descriptor, name = tempfile.mkstemp(dir=data_dir, prefix=f".{secret.filename}.")
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            file.write(value.strip() + "\n")
-        Path(name).replace(path)
-    except BaseException:
-        Path(name).unlink(missing_ok=True)
-        raise
+    write_atomically(path, (value.strip() + "\n").encode())
 
 
 def check_calendar_url(url: str) -> None:
