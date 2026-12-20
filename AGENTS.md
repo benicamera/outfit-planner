@@ -4,7 +4,7 @@ Instructions for AI coding agents working in this repository. `CLAUDE.md` import
 
 ## Project
 
-`outfit-planner` is a Python web app. Every day it curates **three outfits** for the user, composed only from the user's **clothing collection** (wardrobe). Curation takes into account:
+`outfit-planner` is a Python web app. Every day it curates **three outfits** for the user (fewer when the wardrobe makes fewer, with a note on what to add), composed only from the user's **clothing collection** (wardrobe). Curation takes into account:
 
 - the user's **previously chosen outfits** (their taste),
 - the day's **weather**,
@@ -62,7 +62,7 @@ Curation (choosing three outfits from the wardrobe given history, weather, and a
 | Curation | outfit curator | rule-based (in the domain), later an LLM |
 | Outfit images | outfit image generator, image store | FLUX or another image model; filesystem/object storage |
 
-Past outfits are not a separate store: each day's `DailySuggestion` records every round of three offered outfits (the user can re-roll until something is worn; rejected rounds are kept), the weather and appointments they were curated for, and what the user wore (a suggestion or any other outfit from the wardrobe). History is the past suggestions. The domain enforces the rules for a valid day (three distinct, complete outfits from active wardrobe items); a curator only proposes ranked candidates. Every clothing item has a required photo, which the image generator gets as a reference image. Images are keyed by the outfit's content, so an outfit seen again reuses its image.
+Past outfits are not a separate store: each day's `DailySuggestion` records every round of offered outfits, three or as many as are new (the user can re-roll until something is worn or no outfit is new; rejected rounds are kept), the weather and appointments they were curated for, and what the user wore (a suggestion or any other outfit from the wardrobe). History is the past suggestions. The domain enforces the rules for a valid day (one to three distinct, complete outfits per round from active wardrobe items); a curator only proposes ranked candidates. Every clothing item has a required photo, which the image generator gets as a reference image. Images are keyed by the outfit's content, so an outfit seen again reuses its image.
 
 The CLI (run by the OS scheduler for background work) and the web UI are inbound adapters that call use cases such as `CurateDay`, `RenderDayImages`, `CollectImages`, `ChooseOutfit`, `GetDayView` and `GetWardrobeView`. The full design (types, port signatures, use cases, invariants, open questions) is in `docs/architecture.md`; change it there when the design changes. Keep provider-specific details (API clients, prompt formats for the image model, response schemas) inside the adapters.
 

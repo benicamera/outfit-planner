@@ -14,6 +14,7 @@ from outfit_planner.adapters.inbound.cli.format import (
     SHORT_ID,
     format_day,
     format_item,
+    format_supply,
     format_weather,
 )
 from outfit_planner.adapters.inbound.cli.schedule import schedule_entries
@@ -23,7 +24,7 @@ from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.ports import Image, SourceUnavailable, WardrobeRepository
 from outfit_planner.application.wardrobe import item_order
 from outfit_planner.bootstrap import App, build_app
-from outfit_planner.domain.errors import DayNotFound, DomainError, ItemNotFound
+from outfit_planner.domain.errors import DayNotFound, DomainError, ItemNotFound, NotEnoughOutfits
 from outfit_planner.domain.suggestion import OUTFITS_PER_ROUND, DailySuggestion
 from outfit_planner.domain.wardrobe import (
     Category,
@@ -65,7 +66,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _today(app: App, args: argparse.Namespace) -> str:
-    return _show(app, app.curate_day(_day(app, args.date)))
+    return _show(app, _curate(app, _day(app, args.date)))
 
 
 def _reroll(app: App, args: argparse.Namespace) -> str:
@@ -121,7 +122,7 @@ def _wash(app: App, args: argparse.Namespace) -> str:
 
 
 def _render(app: App, args: argparse.Namespace) -> str:
-    day = app.curate_day(_day(app, args.date)).day
+    day = _curate(app, _day(app, args.date)).day
     result = app.render_day_images(day)
     if result.failures and not result.started:
         raise CliError(f"no image render started: {result.failures[0]}")
@@ -240,10 +241,24 @@ def _wash_cycle(wears: int | None, days: int | None) -> WashCycle | None:
     return WashCycle(wears, days)
 
 
+def _curate(app: App, day: date) -> DailySuggestion:
+    """The day, curated once. A wardrobe that makes no outfit is told what to add."""
+    try:
+        return app.curate_day(day)
+    except NotEnoughOutfits:
+        raise CliError(format_supply(app.day_supply(day))) from None
+
+
 def _show(app: App, day: DailySuggestion) -> str:
+    """The day's outfits, and below them why there are fewer than three, if there are."""
     outfits = [*day.current_round, *([day.worn] if day.worn else [])]
     item_ids = {item_id for outfit in outfits for item_id in outfit.item_ids}
-    return format_day(day, {item.id: item for item in app.wardrobe.get_many(item_ids)})
+    text = format_day(day, {item.id: item for item in app.wardrobe.get_many(item_ids)})
+    if len(day.current_round) < OUTFITS_PER_ROUND and (
+        note := format_supply(app.day_supply(day.day))
+    ):
+        text += f"\n{note}"
+    return text
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -269,9 +284,9 @@ def _parser() -> argparse.ArgumentParser:
         sub.set_defaults(run=run)
         return sub
 
-    command("today", _today, "show the day's three outfits, curating them once", dated)
-    command("reroll", _reroll, "offer three new outfits for the day", dated)
-    choose = command("choose", _choose, "pick one of the three outfits", dated)
+    command("today", _today, "show the day's outfits, curating them once", dated)
+    command("reroll", _reroll, "offer new outfits for the day", dated)
+    choose = command("choose", _choose, "pick one of the day's outfits", dated)
     choose.add_argument("number", type=int, choices=range(1, OUTFITS_PER_ROUND + 1))
     wore = command("wore", _wore, "record an outfit that was not suggested", dated)
     wore.add_argument("items", nargs="+", metavar="ITEM", help="an item id or its prefix")

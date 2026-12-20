@@ -3,13 +3,15 @@ from datetime import timedelta
 import pytest
 
 from outfit_planner.application.curate_day import CurateDay
+from outfit_planner.application.day_view import GetDaySupply
 from outfit_planner.application.reroll_day import RerollDay
 from outfit_planner.domain.curation import RuleBasedCurator
-from outfit_planner.domain.errors import AlreadyWorn, DayNotFound
+from outfit_planner.domain.errors import AlreadyWorn, DayNotFound, NotEnoughOutfits
 from outfit_planner.domain.outfit import Outfit
 from outfit_planner.domain.suggestion import DailySuggestion
+from outfit_planner.domain.supply import WEARABLE, Supply, ToAdd
 from outfit_planner.domain.wardrobe import Category, ItemId, WashCycle
-from tests.builders import DAY, appointment, context, details, ids, wardrobe, weather
+from tests.builders import DAY, appointment, context, details, ids, item, wardrobe, weather
 from tests.fakes import (
     InMemorySuggestions,
     InMemoryWardrobe,
@@ -87,6 +89,30 @@ def test_reroll_keeps_the_days_context_and_saves_a_new_round() -> None:
     assert rerolled_in.appointments == (appointment("Board meeting"),)
     assert rerolled_in.offered == {Outfit(A), Outfit(B), Outfit(C)}
     assert world.suggestions.get(DAY) == day
+
+
+def test_a_wardrobe_of_one_outfit_offers_it_and_says_what_to_add() -> None:
+    world = World()
+    world.wardrobe = InMemoryWardrobe(
+        [
+            item("tee", Category.TOP),
+            item("jeans", Category.BOTTOM),
+            item("sneakers", Category.SHOES),
+        ]
+    )
+    curator = RuleBasedCurator()
+    curate = CurateDay(
+        world.wardrobe, world.suggestions, world.weather, world.appointments, curator
+    )
+
+    day = curate(DAY)
+
+    assert list(day.current_round) == [Outfit(A)]
+    assert GetDaySupply(world.wardrobe, world.suggestions)(DAY) == Supply(
+        outfits=1, new=0, in_wash=0, to_add=ToAdd(2, WEARABLE)
+    )
+    with pytest.raises(NotEnoughOutfits):
+        RerollDay(world.wardrobe, world.suggestions, curator)(DAY)
 
 
 def test_reroll_is_refused_once_something_is_worn() -> None:

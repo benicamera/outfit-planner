@@ -31,6 +31,7 @@ from outfit_planner.adapters.inbound.web.format import (
     long_date,
     names,
     short_date,
+    supply_sentence,
     wardrobe_count,
     weather_sentence,
     weather_short,
@@ -98,7 +99,7 @@ MAX_UPLOAD = 32 * 1024 * 1024
 IMMUTABLE = "public, max-age=31536000, immutable"
 REFUSALS: dict[type[DomainError], str] = {
     AlreadyWorn: "You have worn an outfit today, so there are no new ones to show.",
-    NotEnoughOutfits: "Your wardrobe has no three new outfits left for today.",
+    NotEnoughOutfits: "You have seen every outfit your wardrobe makes for today.",
     DayNotFound: "Today's outfits are not ready yet. Open Today first.",
     ItemNotFound: "An item you picked is not in your wardrobe.",
 }
@@ -187,6 +188,7 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
         long_date,
         names,
         short_date,
+        supply_sentence,
         wardrobe_count,
         weather_sentence,
         weather_short,
@@ -253,7 +255,7 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
         try:
             app.curate_day(day)
         except NotEnoughOutfits:
-            return render_template("too_few_items.html", page="today")
+            return render_template("too_few_items.html", page="today", supply=app.day_supply(day))
         _start_renders(app, day)
         view = app.day_view(day)
         shown = _shown(view, request.args.get("outfit", ""))

@@ -22,13 +22,15 @@
 {% macro icon(path) %}<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ path }}"/></svg>{% endmacro %}
 
 {% block main %}
-<div class="today">
+{% set few = view.supply|supply_sentence %}
+<div class="today{% if few %} few-outfits{% endif %}">
 
 <div class="day">
 <h1>{{ view.day|long_date }}</h1>
 <p class="weather">{{ view.weather|weather_sentence }}</p>
 {% set agenda = view.appointments|appointments_sentence %}
 {% if agenda %}<p class="agenda">{{ agenda }}</p>{% endif %}
+{% if few %}<p class="few">{{ few }}</p>{% endif %}
 </div>
 
 <div class="feed">
@@ -56,6 +58,7 @@
 <div>
 <p class="short-date">{{ view.day|short_date }}</p>
 <p>{{ view.weather|weather_short }}</p>
+{% if few %}<p class="few">{{ few }}</p>{% endif %}
 </div>
 <a href="{{ url_for('wardrobe') }}">Wardrobe</a>
 </div>
@@ -66,8 +69,9 @@
 </div>
 
 <div class="more">
-<form method="post" action="{{ url_for('reroll') }}"><button class="text-button"{% if not view.can_reroll %} disabled{% endif %}>Show three new outfits</button></form>
-{% if not view.can_reroll %}<p class="hint">New outfits are available until you wear one.</p>{% endif %}
+<form method="post" action="{{ url_for('reroll') }}"><button class="text-button"{% if not view.can_reroll %} disabled{% endif %}>Show new outfits</button></form>
+{% if not view.supply.new %}<p class="hint">You have seen every outfit your wardrobe makes for today.</p>
+{% elif not view.can_reroll %}<p class="hint">New outfits are available until you wear one.</p>{% endif %}
 {% if view.earlier %}<a class="text-button" href="{{ url_for('earlier') }}">Show earlier outfits ({{ view.earlier|length }})</a>{% endif %}
 <a class="text-button" href="{{ url_for('wore') }}">I wore something else</a>
 </div>

@@ -7,7 +7,7 @@ A web app that suggests what to wear. Every day it curates three outfits for you
 ## How it works
 
 - **Your wardrobe:** you keep a collection of your clothes in the app; every outfit is put together from it.
-- **Three outfits a day:** each day the app curates three outfit suggestions, taking into account:
+- **Three outfits a day:** each day the app curates three outfit suggestions (or the one or two a small wardrobe makes, with a note on what to add), taking into account:
   - **the weather** for the day,
   - **your appointments**, so the outfit fits the occasion,
   - **the outfits you chose before**, so suggestions learn your taste.
@@ -51,7 +51,7 @@ uv run outfit-planner today
 uv run outfit-planner choose 2
 ```
 
-`today` curates the day once and shows the same three outfits after that. `reroll` offers three new outfits until you choose one. `wore ITEM...` records an outfit that was not suggested. Name an item by its id or by a prefix that only it has, as `items` shows. Run `uv run outfit-planner --help` to see every command.
+`today` curates the day once and shows the same outfits after that. `reroll` offers up to three new outfits until you choose one or have seen every outfit your wardrobe makes. `wore ITEM...` records an outfit that was not suggested. Name an item by its id or by a prefix that only it has, as `items` shows. Run `uv run outfit-planner --help` to see every command.
 
 To use the app in a browser, start the web UI and open http://127.0.0.1:8000:
 

@@ -198,11 +198,51 @@ def test_a_wrong_date_is_an_error(cli: Cli) -> None:
     assert result.err.startswith("error: ")
 
 
-def test_too_small_a_wardrobe_is_an_error(cli: Cli) -> None:
+def test_a_wardrobe_that_makes_no_outfit_says_what_one_needs(cli: Cli) -> None:
     result = cli("today", "--date", DAY)
 
-    assert result.code == 1
-    assert result.err.startswith("error: ")
+    assert (result.code, result.out) == (1, "")
+    assert result.err == (
+        "error: your wardrobe makes no outfit for the day; each outfit needs a top and a"
+        " bottom, or a one-piece, and a pair of shoes\n"
+    )
+
+
+def _add(cli: Cli, tmp_path: Path, name: str, category: str) -> None:
+    photo = tmp_path / f"{name}.png"
+    photo.write_bytes(_png(len(name)))
+    result = cli("add", name, "--category", category, "--warmth", "3", "--dress-code", "casual",
+                 "--photo", str(photo))  # fmt: skip
+    assert result.code == 0
+
+
+def test_a_wardrobe_of_one_outfit_offers_it_and_says_what_to_add(cli: Cli, tmp_path: Path) -> None:
+    for name, category in [("tee", "top"), ("jeans", "bottom"), ("sneakers", "shoes")]:
+        _add(cli, tmp_path, name, category)
+
+    today = cli("today", "--date", DAY)
+    reroll = cli("reroll", "--date", DAY)
+    choose = cli("choose", "2", "--date", DAY)
+
+    assert (today.code, today.outfits) == (0, ["tee, jeans, sneakers"])
+    assert today.out.splitlines()[-1] == (
+        "your wardrobe makes only 1 outfit for the day;"
+        " add 2 more pieces of clothing (not accessories) to get three"
+    )
+    assert (reroll.code, reroll.err) == (
+        1,
+        f"error: you have seen every outfit your wardrobe makes for {DAY}\n",
+    )
+    assert (choose.code, choose.err) == (1, "error: only outfit 1 is on offer, not 2\n")
+
+
+def test_a_wardrobe_missing_a_bottom_says_to_add_one(cli: Cli, tmp_path: Path) -> None:
+    for name, category in [("tee", "top"), ("sneakers", "shoes")]:
+        _add(cli, tmp_path, name, category)
+
+    result = cli("today", "--date", DAY)
+
+    assert result.err.endswith("; add a bottom or a one-piece to get a first one\n")
 
 
 def test_a_wrong_command_line_is_a_usage_error(cli: Cli) -> None:
