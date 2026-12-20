@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from outfit_planner.adapters.outbound.calendar.ics_feed import IcsCalendar
 from outfit_planner.adapters.outbound.calendar.unavailable import NoCalendar
 from outfit_planner.adapters.outbound.clock import SystemClock
-from outfit_planner.adapters.outbound.imaging.bfl_flux import BflFluxImageGenerator
+from outfit_planner.adapters.outbound.imaging.bfl_flux import BflFluxImageGenerator, BflSettings
 from outfit_planner.adapters.outbound.imaging.unavailable import NoImageGenerator
 from outfit_planner.adapters.outbound.persistence.json_files import (
     JsonRenders,
@@ -231,3 +231,9 @@ def store_secret(data_dir: Path, secret: Secret, value: str | None) -> None:
 def check_calendar_url(url: str) -> None:
     """Raises `InvalidSettings`, without naming the URL, when the feed would not start."""
     IcsCalendar(url, None)
+
+
+def bfl_credits(key: str, settings: BflSettings) -> float:
+    """The credit balance BFL reports for the key, which shows whether BFL takes it. Raises
+    `ApiKeyRefused` or, when BFL cannot answer, `ImageGenerationFailed`."""
+    return BflFluxImageGenerator(key, settings).credits()

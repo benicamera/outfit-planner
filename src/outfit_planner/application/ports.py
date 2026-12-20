@@ -28,6 +28,10 @@ class ImageGenerationFailed(Exception):
     pass
 
 
+class ApiKeyRefused(ImageGenerationFailed):
+    """The image service refused the API key."""
+
+
 class PhotoUnavailable(Exception):
     """A stored photo is gone or cannot be read."""
 
