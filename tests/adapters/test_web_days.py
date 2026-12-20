@@ -16,6 +16,7 @@ from outfit_planner.adapters.inbound.web.app import create_app
 from outfit_planner.adapters.inbound.web.format import day_title
 from outfit_planner.application.ports import Image
 from outfit_planner.bootstrap import build_app
+from outfit_planner.config import Settings, save_settings
 from outfit_planner.domain.wardrobe import DressCode, ItemDetails
 from tests.adapters.fake_bfl import API_KEY, FakeBfl, running
 from tests.adapters.test_web import SAME_SITE, WARDROBE, text
@@ -35,9 +36,10 @@ def data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def stocked(folder: Path, *names: str) -> Path:
-    """Adds the items of `tests.adapters.test_web`'s wardrobe with these names, or all of
-    them, to the data folder."""
+    """A set-up data folder, with the default settings and the items of
+    `tests.adapters.test_web`'s wardrobe with these names, or all of them."""
     app = build_app(folder)
+    save_settings(folder / "settings.json", Settings())
     for shade, (name, category, warmth, dry) in enumerate(WARDROBE):
         if names and name not in names:
             continue

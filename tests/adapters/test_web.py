@@ -291,7 +291,7 @@ def test_reloading_today_does_not_submit_a_moderated_picture_again(
     bfl.statuses = ["Request Moderated"]
     client = create_app(data).test_client()
     _page(client)
-    states = client.get("/images/status").get_json()
+    states = client.get(_at("/images/status")).get_json()
 
     pages = [text(_page(client)) for _ in range(6)]
 
@@ -310,7 +310,7 @@ def test_new_outfits_past_the_daily_budget_are_not_drawn(
     client = create_app(data).test_client()
 
     first = text(_page(client))
-    _post(client, "/reroll")
+    _post(client, _at("/reroll"))
     rerolled = text(_page(client))
 
     assert first.count("Your picture is being drawn.") == 3

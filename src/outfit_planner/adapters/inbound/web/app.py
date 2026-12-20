@@ -369,6 +369,8 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
         """One day's outfits: today's at `/`, any other day's at `/day/<date>`, and `/?date=`
         opens the day it names. Today and later days are curated when first opened and
         their pictures started; a past day shows what it has, and starts nothing."""
+        if _due_step(settings_file, app) is not None:
+            return redirect(url_for("setup"))
         today = app.clock.today()
         if day is None:
             if asked := request.args.get("date"):
@@ -652,7 +654,7 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
         with folder_lock(data_dir):
             step = _due_step(settings_file, app)
         if step is None:
-            return redirect(url_for("today"))
+            return redirect(url_for("day_page"))
         if step is Step.CLOTHES:
             return _setup_page(step)
         city = request.args.get("city", "").strip()
