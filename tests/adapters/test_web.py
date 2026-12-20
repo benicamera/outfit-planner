@@ -74,9 +74,9 @@ def data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path / "data"
 
 
-@pytest.fixture
-def items(data: Path) -> dict[str, ClothingItem]:
-    """Adds the wardrobe and returns each item by name."""
+def _add(data: Path, *names: str) -> dict[str, ClothingItem]:
+    """Adds the items of the wardrobe with these names, or all of them, and returns each by
+    name."""
     app = build_app(data)
     return {
         name: app.add_item(
@@ -84,7 +84,14 @@ def items(data: Path) -> dict[str, ClothingItem]:
             Image(_png(number), "image/png"),
         )
         for number, (name, category, warmth, dry) in enumerate(WARDROBE)
+        if not names or name in names
     }
+
+
+@pytest.fixture
+def items(data: Path) -> dict[str, ClothingItem]:
+    """Adds the wardrobe and returns each item by name."""
+    return _add(data)
 
 
 @pytest.fixture
@@ -160,11 +167,53 @@ def test_the_outfit_asked_for_is_the_one_shown_on_a_wide_screen(
     assert current.findall(nonsense) == ["1"]
 
 
-def test_a_wardrobe_too_small_for_three_outfits_says_what_to_add(client: FlaskClient) -> None:
+def test_a_wardrobe_that_makes_no_outfit_says_what_to_add(client: FlaskClient, data: Path) -> None:
+    _add(data, "tee", "sneakers")
+
     page = text(_page(client))
 
     assert "Not enough clothes yet" in page
+    assert (
+        "Your wardrobe makes no outfit for today. Each outfit needs a top and a bottom, or a"
+        " one-piece, and a pair of shoes. Add a bottom or a one-piece to get a first one."
+    ) in page
     assert "Add an item" in page
+
+
+def test_a_wardrobe_of_two_outfits_offers_both_and_says_what_to_add(
+    client: FlaskClient, data: Path
+) -> None:
+    _add(data, "tee", "sweater", "jeans", "sneakers")
+
+    html = _page(client)
+    page = text(html)
+
+    assert [len(outfit) for outfit in _outfits(data)] == [3, 3]
+    assert "Outfit 2 of 2" in page
+    assert (
+        "Your wardrobe makes only 2 outfits for today. Add one more piece of clothing"
+        " (not an accessory) to get three."
+    ) in page
+    assert "You have seen every outfit your wardrobe makes for today." in page
+    assert re.search(r"<button class=\"text-button\" disabled>Show new outfits", html)
+
+
+def test_new_outfits_offer_the_last_ones_the_wardrobe_makes(
+    client: FlaskClient, data: Path
+) -> None:
+    _add(data, "tee", "sweater", "jeans", "shorts", "dress", "sneakers")
+    _page(client)
+    first = _outfits(data)
+
+    rerolled = text(_page(client, _post(client, "/reroll").location))
+    last = _outfits(data)
+    refused = text(_page(client, _post(client, "/reroll").location))
+
+    assert (len(first), len(last)) == (3, 2)
+    assert not {tuple(outfit) for outfit in last} & {tuple(outfit) for outfit in first}
+    assert "Here are the last two new outfits." in rerolled
+    assert "You have seen every outfit your wardrobe makes for today." in refused
+    assert _outfits(data) == last
 
 
 def test_without_an_api_key_the_pictures_say_they_need_one(

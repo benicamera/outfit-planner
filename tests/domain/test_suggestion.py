@@ -4,6 +4,7 @@ import pytest
 
 from outfit_planner.domain.errors import (
     AlreadyWorn,
+    DomainError,
     InvalidChoice,
     NotEnoughOutfits,
     NothingToUndo,
@@ -66,9 +67,15 @@ def test_start_skips_items_in_the_wash() -> None:
     assert list(day.current_round) == outfits(C, D, E)
 
 
-def test_start_fails_without_three_outfits() -> None:
+def test_start_offers_the_outfits_there_are_when_there_are_fewer_than_three() -> None:
+    day = DailySuggestion.start(context(), [A, B, A])
+
+    assert list(day.current_round) == outfits(A, B)
+
+
+def test_start_fails_without_a_single_outfit() -> None:
     with pytest.raises(NotEnoughOutfits):
-        DailySuggestion.start(context(), [A, B, A])
+        DailySuggestion.start(context(), [ids("tee", "jeans"), ids("tee", "jeans", "ghost")])
 
 
 def test_reroll_adds_a_round_of_outfits_not_offered_that_day() -> None:
@@ -81,11 +88,19 @@ def test_reroll_adds_a_round_of_outfits_not_offered_that_day() -> None:
     assert rerolled.offered == frozenset(outfits(A, B, C, D, E, F))
 
 
-def test_reroll_fails_when_the_wardrobe_has_no_three_new_outfits() -> None:
+def test_reroll_offers_the_last_new_outfits_however_few() -> None:
     day = DailySuggestion.start(context(), [A, B, C])
 
+    rerolled = day.reroll(context(), [A, B, C, D, E])
+
+    assert list(rerolled.current_round) == outfits(D, E)
+
+
+def test_reroll_fails_once_every_outfit_was_offered() -> None:
+    day = DailySuggestion.start(context(), [A, B, C]).reroll(context(), [D])
+
     with pytest.raises(NotEnoughOutfits):
-        day.reroll(context(), [A, B, C, D, E])
+        day.reroll(context(), [A, B, C, D])
 
 
 def test_reroll_is_refused_once_something_is_worn() -> None:
@@ -112,6 +127,22 @@ def test_choice_outside_the_round_is_rejected(index: int) -> None:
 
     with pytest.raises(InvalidChoice):
         day.choose(index)
+
+
+def test_a_round_of_two_offers_no_third_choice() -> None:
+    day = DailySuggestion.start(context(), [A, B])
+
+    assert day.choose(1).worn == Outfit(B)
+    with pytest.raises(InvalidChoice):
+        day.choose(2)
+
+
+@pytest.mark.parametrize("size", [0, 4])
+def test_a_round_holds_one_to_three_outfits(size: int) -> None:
+    round_ = tuple(outfits(A, B, C, D)[:size])
+
+    with pytest.raises(DomainError):
+        DailySuggestion(DAY, (round_,), None, None)
 
 
 def test_wearing_something_else_rejects_every_suggestion() -> None:

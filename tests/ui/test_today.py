@@ -21,6 +21,11 @@ from tests.ui.conftest import PHONE, picture, serving
 pytestmark = pytest.mark.ui
 
 DRAWING = "Your picture is being drawn. It takes a few minutes."
+TWO_OUTFITS = (
+    "Your wardrobe makes only 2 outfits for today. Add one more piece of clothing"
+    " (not an accessory) to get three."
+)
+SEEN_ALL = "You have seen every outfit your wardrobe makes for today."
 
 
 def outfits(page: Page) -> list[list[str]]:
@@ -161,7 +166,7 @@ def test_wearing_an_outfit_marks_it_and_ends_new_outfits(site: str, desktop: Pag
     expect(desktop.get_by_text("Worn today")).to_be_visible()
     expect(desktop.get_by_role("button", name="Wear this")).to_have_count(0)
     expect(desktop.get_by_role("link", name="Show outfit 2, worn today")).to_be_visible()
-    expect(desktop.get_by_role("button", name="Show three new outfits")).to_be_disabled()
+    expect(desktop.get_by_role("button", name="Show new outfits")).to_be_disabled()
     expect(desktop.get_by_text("New outfits are available until you wear one.")).to_be_visible()
 
 
@@ -192,7 +197,7 @@ def test_wearing_an_outfit_is_undone_from_its_notice(site: str, desktop: Page) -
     expect(undo(desktop)).to_have_count(0)
     expect(shown(desktop).get_by_role("heading", name="Outfit 2 of 3")).to_be_visible()
     expect(shown(desktop).get_by_role("button", name="Wear this")).to_be_visible()
-    expect(desktop.get_by_role("button", name="Show three new outfits")).to_be_enabled()
+    expect(desktop.get_by_role("button", name="Show new outfits")).to_be_enabled()
 
 
 def test_on_a_phone_an_undone_choice_keeps_its_outfit_on_screen(site: str, phone: Page) -> None:
@@ -226,7 +231,7 @@ def test_three_new_outfits_replace_the_ones_shown(site: str, desktop: Page) -> N
     desktop.goto(site)
     before = outfits(desktop)
 
-    desktop.get_by_role("button", name="Show three new outfits").click()
+    desktop.get_by_role("button", name="Show new outfits").click()
 
     expect(desktop.get_by_role("link", name="Show earlier outfits (3)")).to_be_visible()
     after = outfits(desktop)
@@ -302,4 +307,43 @@ def test_an_outfit_that_was_not_suggested_is_recorded(site: str, desktop: Page) 
 
     worn = "You wore something else today: Grey sweater, Dark jeans, Leather boots, Red scarf."
     expect(shown(desktop).get_by_text(worn)).to_be_visible()
-    expect(desktop.get_by_role("button", name="Show three new outfits")).to_be_disabled()
+    expect(desktop.get_by_role("button", name="Show new outfits")).to_be_disabled()
+
+
+@pytest.fixture
+def two_outfits(data: Path) -> Generator[str]:
+    """The wardrobe without the items that make more than two outfits: two tops, the jeans
+    and the sneakers."""
+    app = build_app(data)
+    for item in app.wardrobe.active_items():
+        if item.details.name in {"Linen shorts", "Summer dress", "Rain coat", "Leather boots"}:
+            app.retire_item(item.id)
+    with serving(data) as address:
+        yield address
+
+
+def test_a_wardrobe_of_two_outfits_shows_both_and_what_to_add(
+    two_outfits: str, desktop: Page
+) -> None:
+    desktop.goto(two_outfits)
+
+    expect(desktop.get_by_role("link", name=re.compile(r"^Show outfit \d$"))).to_have_count(2)
+    expect(shown(desktop).get_by_role("heading", name="Outfit 1 of 2")).to_be_visible()
+    expect(desktop.locator(".day").get_by_text(TWO_OUTFITS)).to_be_visible()
+    expect(desktop.get_by_role("button", name="Show new outfits")).to_be_disabled()
+    expect(desktop.get_by_text(SEEN_ALL)).to_be_visible()
+
+
+def test_on_a_phone_what_to_add_stays_above_the_pictures(two_outfits: str, phone: Page) -> None:
+    phone.goto(two_outfits)
+
+    sections = phone.locator("section.outfit")
+    expect(sections).to_have_count(2)
+    note = phone.locator(".stay").get_by_text(TWO_OUTFITS)
+    expect(note).to_be_visible()
+    for section in sections.all():
+        section.scroll_into_view_if_needed()
+        note_box, art_box = note.bounding_box(), section.locator(".art").bounding_box()
+        assert note_box and art_box
+        assert note_box["y"] + note_box["height"] <= art_box["y"]
+    expect(phone.locator(".stay").get_by_role("button", name="New outfits")).to_be_disabled()

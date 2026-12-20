@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from enum import Enum
 
+from outfit_planner.application.curate_day import load_context
 from outfit_planner.application.ports import (
     ImageStore,
     RenderFailed,
@@ -21,6 +23,7 @@ from outfit_planner.application.wardrobe import item_order
 from outfit_planner.domain.context import Appointment, DailyWeather
 from outfit_planner.domain.errors import DayNotFound
 from outfit_planner.domain.outfit import Outfit, OutfitKey
+from outfit_planner.domain.supply import Supply
 from outfit_planner.domain.wardrobe import ClothingItem
 
 
@@ -35,7 +38,7 @@ class ImageState(Enum):
 
 @dataclass(frozen=True)
 class OutfitView:
-    """One outfit of the current round. `number` is 1 to 3, as the user counts them."""
+    """One outfit of the current round. `number` counts from 1, as the user does."""
 
     number: int
     items: list[ClothingItem]
@@ -48,8 +51,9 @@ class OutfitView:
 class DayView:
     """The day as a UI shows it. Items are listed in `item_order`.
 
-    `worn_elsewhere` is the outfit worn when it is not one of the current three. `earlier`
-    holds the outfits of the earlier rounds, the latest round first.
+    `worn_elsewhere` is the outfit worn when it is not one of the current ones. `earlier`
+    holds the outfits of the earlier rounds, the latest round first. `supply` says how many
+    outfits the wardrobe makes that day and how many are still new; a re-roll needs one.
     """
 
     day: date
@@ -59,11 +63,28 @@ class DayView:
     worn_elsewhere: list[ClothingItem] | None
     can_reroll: bool
     earlier: list[list[ClothingItem]]
+    supply: Supply
+
+
+@dataclass(frozen=True)
+class GetDaySupply:
+    """What the wardrobe makes on a day, curated or not, counting what was offered that day."""
+
+    wardrobe: WardrobeRepository
+    suggestions: SuggestionRepository
+
+    def __call__(self, day: date) -> Supply:
+        suggestion = self.suggestions.get(day)
+        ctx = load_context(self.wardrobe, self.suggestions, day, None, None)
+        if suggestion is not None:
+            ctx = dataclasses.replace(ctx, offered=suggestion.offered)
+        return Supply.of(ctx)
 
 
 @dataclass(frozen=True)
 class GetDayView:
     plan: PlanDayRenders
+    supply: GetDaySupply
     suggestions: SuggestionRepository
     wardrobe: WardrobeRepository
     images: ImageStore
@@ -93,14 +114,16 @@ class GetDayView:
         def items(outfit: Outfit) -> list[ClothingItem]:
             return sorted((by_id[item_id] for item_id in outfit.item_ids), key=item_order)
 
+        supply = self.supply(day)
         return DayView(
             day=day,
             weather=suggestion.weather,
             appointments=suggestion.appointments,
             outfits=outfits,
             worn_elsewhere=None if elsewhere is None else items(elsewhere),
-            can_reroll=suggestion.worn is None,
+            can_reroll=suggestion.worn is None and supply.new > 0,
             earlier=[items(outfit) for outfit in earlier],
+            supply=supply,
         )
 
     def _image(self, key: OutfitKey, renders: Mapping[OutfitKey, RenderState]) -> ImageState:
