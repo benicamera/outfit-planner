@@ -15,6 +15,7 @@ from outfit_planner.adapters.outbound.clock import SystemClock
 from outfit_planner.adapters.outbound.imaging.bfl_flux import BflFluxImageGenerator, BflSettings
 from outfit_planner.adapters.outbound.imaging.unavailable import NoImageGenerator
 from outfit_planner.adapters.outbound.persistence.json_files import (
+    JsonCosts,
     JsonRenders,
     JsonSuggestions,
     JsonWardrobe,
@@ -120,8 +121,9 @@ class App:
 def build_app(data_dir: Path) -> App:
     """Wires the app over a data folder: `settings.json`, `wardrobe.json`, `days/`, `photos/`,
     `user/` (the photo of the user that outfit images show), `images/` (the generated
-    images), `renders.json` (the renders under way and the ones that failed) and,
-    optionally, the secrets `bfl_api_key` and `calendar_url`."""
+    images), `renders.json` (the renders under way and the ones that failed), `costs.json`
+    (what each started render cost) and, optionally, the secrets `bfl_api_key` and
+    `calendar_url`."""
     settings_file = data_dir / "settings.json"
     settings = load_settings(settings_file) if settings_file.exists() else Settings()
     location = settings.location
@@ -162,7 +164,16 @@ def build_app(data_dir: Path) -> App:
         wash_item=WashItem(wardrobe),
         set_user_photo=SetUserPhoto(user_photo),
         plan_day_renders=plan,
-        render_day_images=RenderDayImages(plan, photos, generator, images, renders, clock),
+        render_day_images=RenderDayImages(
+            plan,
+            photos,
+            generator,
+            images,
+            renders,
+            clock,
+            JsonCosts(data_dir / "costs.json"),
+            daily_budget=settings.imaging.daily_budget_credits,
+        ),
         collect_images=CollectImages(
             generator,
             images,

@@ -275,6 +275,39 @@ def test_a_picture_whose_item_photo_is_gone_could_not_be_drawn_and_the_others_ar
     assert len(bfl.submitted) == 2
 
 
+def test_reloading_today_does_not_submit_a_moderated_picture_again(
+    items: dict[str, ClothingItem], data: Path, bfl: FakeBfl
+) -> None:
+    bfl.statuses = ["Request Moderated"]
+    client = create_app(data).test_client()
+    _page(client)
+    states = client.get("/images/status").get_json()
+
+    pages = [text(_page(client)) for _ in range(6)]
+
+    assert sorted(states.values()) == ["failed"] * 3
+    assert all(page.count("Your picture could not be drawn.") == 3 for page in pages)
+    assert len(bfl.submitted) == 3
+
+
+def test_new_outfits_past_the_daily_budget_are_not_drawn(
+    items: dict[str, ClothingItem], data: Path, bfl: FakeBfl
+) -> None:
+    bfl.statuses = ["Pending"]
+    bfl.submit_extra = {"cost": 9}
+    imaging = {"endpoint": bfl.base_url, "daily_budget_credits": 20}
+    (data / "settings.json").write_text(json.dumps({"imaging": imaging}))
+    client = create_app(data).test_client()
+
+    first = text(_page(client))
+    _post(client, "/reroll")
+    rerolled = text(_page(client))
+
+    assert first.count("Your picture is being drawn.") == 3
+    assert rerolled.count("Your picture could not be drawn.") == 3
+    assert len(bfl.submitted) == 3
+
+
 def test_a_stored_picture_is_shown_and_served(
     client: FlaskClient, items: dict[str, ClothingItem], data: Path
 ) -> None:
