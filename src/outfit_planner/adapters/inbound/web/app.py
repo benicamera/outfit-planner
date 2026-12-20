@@ -56,13 +56,19 @@ from outfit_planner.adapters.outbound.imaging.shrink import (
 from outfit_planner.adapters.outbound.persistence.json_files import CorruptStore
 from outfit_planner.adapters.outbound.storage.files import FolderBusy, folder_lock
 from outfit_planner.application.day_view import DayView, ImageState
-from outfit_planner.application.ports import Image, PhotoUnavailable
+from outfit_planner.application.ports import (
+    ApiKeyRefused,
+    Image,
+    ImageGenerationFailed,
+    PhotoUnavailable,
+)
 from outfit_planner.application.wardrobe import WardrobeEntry, item_order
 from outfit_planner.bootstrap import (
     BFL_API_KEY,
     CALENDAR_URL,
     App,
     Secret,
+    bfl_credits,
     build_app,
     check_calendar_url,
     read_secret,
@@ -495,10 +501,10 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
         return _settings_form(data_dir, values_of(_current(settings_file)))
 
     @web.post("/settings")
-    @locked
     def save() -> Response | tuple[str, int]:
         """Checks everything first, so a refused form changes nothing, then saves the settings
-        and the secrets that were typed or removed, and rebuilds the app on them."""
+        and the secrets that were typed or removed, and rebuilds the app on them. A typed BFL
+        key is tried with BFL first, outside the lock; it is saved whatever BFL answers."""
         nonlocal app
         changes: list[tuple[Secret, str | None]] = []
         try:
@@ -515,11 +521,16 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
             return _settings_form(
                 data_dir, request.form, _refusal(InvalidSettings(in_labels(str(error))))
             ), 400
-        save_settings(settings_file, saved)
-        for secret, value in changes:
-            store_secret(data_dir, secret, value)
-        app = build_app(data_dir)
+        key = request.form.get("bfl_api_key", "").strip()
+        key_check = _key_check(key, saved) if key else None
+        with folder_lock(data_dir):
+            save_settings(settings_file, saved)
+            for secret, value in changes:
+                store_secret(data_dir, secret, value)
+            app = build_app(data_dir)
         flash("Saved your settings. Today's outfits keep the settings they were curated with.")
+        if key_check:
+            flash(key_check)
         return redirect(url_for("settings"))
 
     @web.get("/login")
@@ -622,6 +633,18 @@ def _start_renders(app: App, day: date) -> None:
         app.render_day_images(day)
     except OSError as error:
         logger.warning("the images of %s were not started: %s", day, error)
+
+
+def _key_check(key: str, settings: Settings) -> str:
+    """What BFL says of the key, asked with a request that costs no credits."""
+    try:
+        balance = bfl_credits(key, settings.imaging)
+    except ApiKeyRefused:
+        return "BFL refused the API key, so no pictures can be drawn. Check that it is complete."
+    except ImageGenerationFailed as error:
+        return f"The API key could not be checked: {error}. Pictures will show whether it works."
+    amount = f"{balance:,.2f}".removesuffix(".00")
+    return f"BFL accepted the API key. The account has {amount} credits."
 
 
 def _undoable(text: str, undo: str) -> None:

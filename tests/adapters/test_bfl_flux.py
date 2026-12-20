@@ -15,6 +15,7 @@ from outfit_planner.adapters.outbound.imaging.bfl_flux import (
     build_prompt,
 )
 from outfit_planner.application.ports import (
+    ApiKeyRefused,
     Image,
     ImageGenerationFailed,
     ImageModerated,
@@ -310,8 +311,33 @@ def test_a_refused_submission_fails_with_the_reason(
 def test_a_wrong_key_fails(bfl: FakeBfl) -> None:
     wrong = BflFluxImageGenerator("bfl_wrong", BflSettings(endpoint=bfl.base_url))
 
-    with pytest.raises(ImageGenerationFailed, match="401: Not authenticated"):
+    with pytest.raises(ApiKeyRefused, match="401: Not authenticated"):
         render(wrong, outfit())
+
+
+def test_the_credit_balance_is_read_without_spending_any(bfl: FakeBfl) -> None:
+    assert generator(bfl).credits() == 1234.5
+    assert bfl.submitted == []
+
+
+def test_a_wrong_key_is_refused_when_reading_the_credits(bfl: FakeBfl) -> None:
+    wrong = BflFluxImageGenerator("bfl_wrong", BflSettings(endpoint=bfl.base_url))
+
+    with pytest.raises(ApiKeyRefused, match="403: Not authenticated"):
+        wrong.credits()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [reply(503, {"detail": "Service Unavailable"}), reply(200, {"balance": 3})],
+)
+def test_credits_bfl_cannot_tell_fail_without_blaming_the_key(bfl: FakeBfl, answer: Reply) -> None:
+    bfl.credits_reply = answer
+
+    with pytest.raises(ImageGenerationFailed) as raised:
+        generator(bfl).credits()
+
+    assert not isinstance(raised.value, ApiKeyRefused)
 
 
 def test_a_submission_without_a_polling_url_fails(bfl: FakeBfl) -> None:

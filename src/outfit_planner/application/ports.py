@@ -28,6 +28,10 @@ class ImageGenerationFailed(Exception):
     pass
 
 
+class ApiKeyRefused(ImageGenerationFailed):
+    """The image service refused the API key."""
+
+
 class ImageModerated(ImageGenerationFailed):
     """The generator refused the outfit or its image as unsafe. Asking again gets the same
     answer, so it is not tried again."""
