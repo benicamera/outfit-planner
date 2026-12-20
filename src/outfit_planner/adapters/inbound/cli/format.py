@@ -1,13 +1,16 @@
-"""How the command line shows a day, the weather and the wardrobe, as plain text."""
+"""How the command line shows a day, the weather, the wardrobe and what to add to it, as plain
+text."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from outfit_planner.adapters.inbound.web.format import OUTFIT_RULE, items_to_add
 from outfit_planner.application.wardrobe import item_order
 from outfit_planner.domain.context import Appointment, DailyWeather
 from outfit_planner.domain.outfit import Outfit
-from outfit_planner.domain.suggestion import DailySuggestion
+from outfit_planner.domain.suggestion import OUTFITS_PER_ROUND, DailySuggestion
+from outfit_planner.domain.supply import Supply
 from outfit_planner.domain.wardrobe import ClothingItem, ItemId
 
 SHORT_ID = 8
@@ -22,6 +25,25 @@ def format_day(day: DailySuggestion, items: Mapping[ItemId, ClothingItem]) -> st
     if day.worn is not None and day.chosen_index is None:
         lines.append(f"worn: {format_outfit(day.worn, items)}")
     return "\n".join(lines)
+
+
+def format_supply(supply: Supply) -> str:
+    """Why a round has fewer than three outfits, and what to add for more."""
+    if supply.outfits >= OUTFITS_PER_ROUND:
+        return "these are the last new outfits for the day" if not supply.new else ""
+    if supply.outfits:
+        plural = "" if supply.outfits == 1 else "s"
+        parts = [f"your wardrobe makes only {supply.outfits} outfit{plural} for the day"]
+    else:
+        parts = ["your wardrobe makes no outfit for the day"]
+    if supply.in_wash:
+        parts.append(f"{supply.in_wash} of your clothes in the wash")
+    if not supply.outfits:
+        parts.append(OUTFIT_RULE.removesuffix(".").lower())
+    if supply.to_add is not None:
+        goal = "three" if supply.outfits else "a first one"
+        parts.append(f"add {items_to_add(supply.to_add)} to get {goal}")
+    return "; ".join(parts)
 
 
 def format_weather(weather: DailyWeather | None) -> str:

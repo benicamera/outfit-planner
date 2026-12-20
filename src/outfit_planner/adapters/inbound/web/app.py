@@ -40,10 +40,12 @@ from outfit_planner.adapters.inbound.web.format import (
     appointments_sentence,
     day_title,
     dress_code_name,
+    for_day,
     item_meta,
     long_date,
     names,
     short_date,
+    supply_sentence,
     wardrobe_count,
     weather_sentence,
     weather_short,
@@ -128,12 +130,17 @@ IMMUTABLE = "public, max-age=31536000, immutable"
 REFUSALS: dict[type[DomainError], str] = {
     AlreadyWorn: "You have worn an outfit today, so today's outfits stay as they are.",
     NothingToUndo: "There is nothing to undo.",
-    NotEnoughOutfits: "Your wardrobe has no three new outfits left for today.",
     DayNotFound: "That day has no outfits yet. Open its page first.",
     PastDay: "That day is over, so it gets no new outfits.",
     ItemNotFound: "An item you picked is not in your wardrobe.",
 }
 """Refusals whose domain message is not meant for the user; the rest are shown as they are."""
+REROLLED = {
+    1: "Here is the last new outfit.",
+    2: "Here are the last two new outfits.",
+    3: "Here are three new outfits.",
+}
+"""The notice after a re-roll, by the outfits it offered. Fewer than three are the last."""
 SECRETS = [
     ("bfl_api_key", "BFL API key", "Draws the outfit pictures.", BFL_API_KEY),
     (
@@ -247,10 +254,12 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
         appointments_sentence,
         day_title,
         dress_code_name,
+        for_day,
         item_meta,
         long_date,
         names,
         short_date,
+        supply_sentence,
         wardrobe_count,
         weather_sentence,
         weather_short,
@@ -342,7 +351,9 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
         try:
             app.curate_day(day)
         except NotEnoughOutfits:
-            return render_template("too_few_items.html", page="today")
+            return render_template(
+                "too_few_items.html", page="today", day=day, supply=app.day_supply(day)
+            )
         except PastDay:
             return render_template("no_day.html", page="history", day=day)
         if day >= today:
@@ -391,11 +402,16 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
     @locked
     def reroll(day: date) -> Response:
         try:
-            app.reroll_day(day)
+            rerolled = app.reroll_day(day)
+        except NotEnoughOutfits:
+            seen = (
+                f"You have seen every outfit your wardrobe makes {for_day(day, app.clock.today())}."
+            )
+            flash(seen)
         except DomainError as error:
             flash(_refusal(error))
         else:
-            _undoable("Here are three new outfits.", url_for("undo_reroll", day=day))
+            _undoable(REROLLED[len(rerolled.current_round)], url_for("undo_reroll", day=day))
             _start_renders(app, day)
         return _day_at(app, day, None)
 

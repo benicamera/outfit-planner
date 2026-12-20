@@ -122,6 +122,7 @@ main { max-width: 1184px; margin: 0 auto; padding: 28px 48px 48px; }
 .weather { font-size: 18px; }
 .past { font-size: 15px; font-weight: 600; }
 .agenda { font-size: 15px; color: #555555; }
+.few { font-size: 15px; padding: 12px 16px; border: 1px solid #000000; border-radius: 4px; }
 
 .feed { display: contents; }
 .outfit { display: none; }
@@ -495,6 +496,8 @@ input[type="date"] {
   .progress .on { background: #000000; }
   .overlay-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
   .overlay-row p { font-size: 15px; }
+  .overlay-row .few { margin-top: 10px; padding: 8px 12px; font-size: 14px; background: #FFFFFF; }
+  .few-outfits .outfit > .art { top: 196px; }
   .overlay-row .short-date {
     font-stretch: 125%;
     font-weight: 800;

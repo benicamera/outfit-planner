@@ -19,7 +19,7 @@ class InvalidSettings(DomainError):
 
 
 class NotEnoughOutfits(DomainError):
-    """The candidates did not hold three new, distinct, valid outfits."""
+    """The candidates did not hold a single new, valid outfit."""
 
 
 class AlreadyWorn(DomainError):

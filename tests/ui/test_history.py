@@ -38,7 +38,7 @@ def test_history_opens_a_past_day_whose_choice_can_be_changed(
 
     expect(desktop.get_by_role("heading", level=1)).to_have_text(day_title(YESTERDAY, TODAY))
     expect(shown(desktop).get_by_text("Worn yesterday")).to_be_visible()
-    expect(desktop.get_by_role("button", name="Show three new outfits")).to_have_count(0)
+    expect(desktop.get_by_role("button", name="Show new outfits")).to_have_count(0)
     desktop.get_by_role("link", name="Show outfit 2").click()
     shown(desktop).get_by_role("button", name="I wore this").click()
     expect(desktop.get_by_text("You wore outfit 2 yesterday.")).to_be_visible()

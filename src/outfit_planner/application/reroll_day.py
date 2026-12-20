@@ -17,8 +17,8 @@ from outfit_planner.domain.suggestion import DailySuggestion
 
 @dataclass(frozen=True)
 class RerollDay:
-    """Offers three new outfits, in the weather and appointments the day was curated for.
-    A day that is over gets none."""
+    """Offers up to three new outfits, in the weather and appointments the day was curated
+    for. A day that is over gets none."""
 
     wardrobe: WardrobeRepository
     suggestions: SuggestionRepository

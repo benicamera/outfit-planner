@@ -16,7 +16,7 @@ Status: the domain, the application layer and the first adapters are implemented
 | Generated images | read/write | bytes, reusable across days | image store |
 | Time | read | "today" in the user's time zone | clock |
 
-Triggers: a daily scheduler ("every day there are three outfits") and the web UI (user opens today, asks for three new outfits, picks an outfit or records another one, edits the wardrobe).
+Triggers: a daily scheduler ("every day there are three outfits", or as many as the wardrobe makes) and the web UI (user opens today, asks for new outfits, picks an outfit or records another one, edits the wardrobe).
 
 ## 2. Two shapes considered
 
@@ -33,7 +33,7 @@ Problems:
 ### Shape B (chosen): a day aggregate, a curator port, images keyed by content
 
 - `DailySuggestion` is the **only** record of what was offered on a day (every round, re-rolls included), the context it was curated in, and what the user wore. History is "past `DailySuggestion`s"; there is no separate history store.
-- Curation sits behind an `OutfitCurator` port that only **proposes ranked candidates**. The domain decides what counts as a valid day (exactly three distinct outfits, built only from active wardrobe items, each complete). A rule-based curator (pure, in the domain) and a future LLM curator (an adapter) plug in the same way, and a candidate that names a missing item is dropped.
+- Curation sits behind an `OutfitCurator` port that only **proposes ranked candidates**. The domain decides what counts as a valid day (one to three distinct outfits per round, as many as the wardrobe makes up to three, built only from active wardrobe items, each complete). A rule-based curator (pure, in the domain) and a future LLM curator (an adapter) plug in the same way, and a candidate that names a missing item is dropped.
 - Images are **content-addressed** by an `OutfitKey` (the outfit's item ids and revisions). The image store owns them; `DailySuggestion` stores no image state. The same outfit on a different day reuses its image, and editing an item changes the key, so a stale image is never shown.
 - Curating a day and rendering its images are **two idempotent use cases**. A failed render leaves that outfit without an image until a retry; the day itself is already saved.
 
@@ -144,15 +144,17 @@ All domain objects are immutable values; changes return a new object.
 | Part | Meaning |
 | --- | --- |
 | day | the date |
-| rounds | the sets of three outfits offered that day that stand, oldest first; the last is what the user sees |
+| rounds | the sets of outfits offered that day that stand (three, or fewer when the wardrobe makes no more new ones), oldest first; the last is what the user sees |
 | withdrawn | the rounds a re-roll offered and an undo took back; they no longer show but stay offered |
 | weather, appointments | the context it was curated in; re-rolls reuse it, and it lets taste be learned per context |
 | worn | the one fact of what the user wore: set by choosing a suggestion or by recording another outfit |
 
 Its operations:
-- **start**: builds the first round from the curator's ranked candidates, keeping the first three that use only active wardrobe items, form valid outfits and are distinct. Fails if there are not three.
-- **reroll**: adds a new round the same way, skipping every outfit already offered that day. Refused once something is worn; fails if the wardrobe has no three new outfits left.
-- **choose**: sets worn to one of the current three. May be changed during the day.
+- **start**: builds the first round from the curator's ranked candidates, keeping the first three that use only active wardrobe items, form valid outfits and are distinct, or as many as there are. Fails only if there is none.
+- **reroll**: adds a new round the same way, skipping every outfit already offered that day, so the last one or two outfits a wardrobe makes are offered too. Refused once something is worn; fails if the wardrobe has no new outfit left.
+- **choose**: sets worn to one of the current round's outfits. May be changed during the day.
+
+**Supply** (`domain/supply.py`): what the day's available items make, from a curation context: how many outfits (`(tops × bottoms + one-pieces) × shoes × (1 + outerwear)`, accessories left out), how many of them were not offered yet that day, and how many active clothes are in the wash. When they make fewer than three outfits, it names the fewest items of one category that would make three (or a first one when they make none) and every category for which that many is enough. The UI shows it beside a round of one or two outfits, and a re-roll is offered only while an outfit is still new.
 - **wear**: sets worn to an outfit that was not suggested. May be changed during the day.
 - **undo choice**: clears worn, so the day is unsettled again. Fails when nothing is worn.
 - **undo reroll**: moves the current round to withdrawn, so the round before it shows again. Refused once something is worn; fails when there is only one round.
@@ -166,7 +168,7 @@ Suitability is a fit score, 0 at best:
 
 The curator keeps the outfits within `fit_tolerance` (1.5) of the best fit, or the three best if fewer are within it, and leaves out the outfits offered earlier that day (`CurationContext.offered`, which `RerollDay` fills).
 
-A wardrobe of 200 items has over a million combinations, so the curator does not build them all. It groups the items that the day's fit cannot tell apart: one category, and the same warmth when there is weather, waterproofing when rain is likely, and suitability for the day's dress code when it has one. The fit is worked out once per combination of groups, and only the combinations that suit the day are built into outfits. A group of more than four items takes part with its three items worn most and one other drawn at random each round, so items worn seldom or never still come up; a smaller group takes part whole, so a small wardrobe is searched in full. Every group takes part, so the best fit is the same as over all combinations. The outfit with the highest score B among all items of the suitable combinations is added when the chosen items miss it (a pair worn together once scores below a pair never worn together, so it can need an item worn little); a branch-and-bound search finds it without building every outfit.
+A wardrobe of 200 items has over a million combinations, so the curator does not build them all. It groups the items that the day's fit cannot tell apart: one category, and the same warmth when there is weather, waterproofing when rain is likely, and suitability for the day's dress code when it has one. The fit is worked out once per combination of groups, and only the combinations that suit the day are built into outfits. A group of more than four items takes part with its three items worn most and one other drawn at random each round, so items worn seldom or never still come up; a smaller group takes part whole, so a small wardrobe is searched in full. Every group takes part, so the best fit is the same as over all combinations. The outfit with the highest score B among all items of the suitable combinations is added when the chosen items miss it (a pair worn together once scores below a pair never worn together, so it can need an item worn little); a branch-and-bound search finds it without building every outfit. When the shortlists hold fewer than three new outfits, every item of every group takes part, so re-rolls offer each outfit a wardrobe makes before they run out.
 
 Taste comes from every worn outfit in the history:
 - each item earns a point A per wear;
@@ -217,7 +219,8 @@ Use cases, one class each, with their dependencies passed in at construction:
 | SetUserPhoto | photo → its hash | Sets the photo of the user that outfit images show wearing each outfit. |
 | WashItem | item id, date → item | Washes the item by hand on that day. It is in the wash from that day for its cycle's days. An item without a wash cycle cannot be washed. |
 | GetOutfitImage | outfit key → image or nothing | For the UI to show an image or a placeholder. |
-| GetDayView | date → the day's view | Read-only, for the UI, so routes do no joining. Each outfit of the current round with its items, image key, image state (ready, rendering, failed, or waiting for a render) and whether it is worn; an outfit worn that was not one of them; the weather, the appointments, the earlier rounds (each outfit with its image key in the day's scene and its image state, so a picture drawn while its round was current still shows) and whether a re-roll is allowed. Fails if the day was not curated. |
+| GetDayView | date → the day's view | Read-only, for the UI, so routes do no joining. Each outfit of the current round with its items, image key, image state (ready, rendering, failed, or waiting for a render) and whether it is worn; an outfit worn that was not one of them; the weather, the appointments, the earlier rounds (each outfit with its image key in the day's scene and its image state, so a picture drawn while its round was current still shows), the day's `Supply` and whether a re-roll is allowed (nothing worn and an outfit still new). Fails if the day was not curated. |
+| GetDaySupply | date → the day's `Supply` | Read-only. Counts the outfits the day's available items make, and those offered that day if it was curated. The CLI and the empty Today page use it to say what to add. |
 | GetHistory | date → the saved days before it | Read-only, for the History page. The latest day first, each with the items worn on it (retired ones included), or none. |
 | GetWardrobeView | date → the active items with their wash state | Read-only. The active items in category order, each with the last day it is in the wash. That day comes from asking `CurationContext.available` day by day, so the wash rules stay in the domain. |
 
@@ -225,7 +228,7 @@ Use cases, one class each, with their dependencies passed in at construction:
 
 ```
 src/outfit_planner/
-  domain/            wardrobe.py outfit.py context.py suggestion.py curation.py errors.py
+  domain/            wardrobe.py outfit.py context.py suggestion.py supply.py curation.py errors.py
   application/       ports.py curate_day.py reroll_day.py render_day_images.py wear.py wardrobe.py day_view.py
                      history.py
   adapters/
@@ -254,14 +257,14 @@ Flows:
 - **Daily job** (the OS scheduler, shortly before the user's morning): `outfit-planner render` runs `CurateDay`, then `RenderDayImages`, and exits as soon as the renders have started.
 - **Collector** (the OS scheduler, every minute or few): `outfit-planner collect` runs `CollectImages` and exits. With no render under way it reads one small file and stops.
 - **User opens today**: the route calls `CurateDay`, which is a fast read on a normal day and curates if the job did not run. It returns the day immediately and calls `RenderDayImages`, which only starts renders that are missing. Images are fetched by `OutfitKey`; the UI shows a placeholder until the collector has stored one. While a picture is being drawn, the page asks `/day/<date>/images/status` every ten seconds, at most 90 times; that route runs `CollectImages` once and answers each outfit's image state, so the open page shows pictures as they arrive.
-- **User wants three new outfits**: `RerollDay`, then `RenderDayImages`; the collector stores the images. Refused once something is worn.
+- **User wants new outfits**: `RerollDay`, then `RenderDayImages`; the collector stores the images. Up to three; refused once something is worn, when the wardrobe makes no new outfit, or for a day that is over.
 - **User picks an outfit**: `ChooseOutfit`. **User wore something else**: `RecordWornOutfit`. Either way, tomorrow's `CurateDay` sees `worn` through the suggestion repository. **User undoes**: `UndoChoice` or `UndoReroll`; undoing a retire is `UnretireItem`.
 
 ## 7. Invariants and where they are enforced
 
 | Invariant | Enforced by |
 | --- | --- |
-| Each round has exactly three distinct, valid outfits | `DailySuggestion.start` / `reroll` |
+| Each round has one to three distinct, valid outfits, fewer than three only when the wardrobe makes no more new ones | `DailySuggestion` / `start` / `reroll` |
 | A re-roll offers no outfit already offered that day, withdrawn rounds included | `DailySuggestion.reroll` |
 | No re-roll, and no undo of one, after something is worn | `DailySuggestion.reroll` / `undo_reroll` |
 | At most one worn outfit per day | `DailySuggestion.worn` is the single field |
@@ -279,6 +282,7 @@ Flows:
 - **Single user** (decided 2026-12-17). There is no `UserId` in the domain, the ports or the stored data. The user's location and time zone are app configuration. Supporting several users later would mean adding a `UserId` to every port and to `DailySuggestion`, plus a data migration.
 - **Rule-based curation first** (decided 2026-12-17). `RuleBasedCurator` in the domain is the only curator for now. An LLM curator may come later as an adapter in `adapters/outbound/curation/`, implementing the same `OutfitCurator` port, with no change to the use cases.
 - **Re-roll, keeping rejected outfits** (decided 2026-12-17). The user can ask for three new outfits until something is worn that day. Each re-roll adds a round; earlier rounds are kept in the history.
+- **Small wardrobes get what they make** (decided 2026-12-20). A wardrobe that makes fewer than three new outfits offers the one or two it has instead of failing, and the app says how many items of which category to add for three. A round is short only when nothing else is new, so no combination is left out.
 - **Record outfits worn outside the suggestions** (decided 2026-12-17). The user can record any valid outfit from the wardrobe as what they wore. It replaces the chosen suggestion as the day's taste and variety signal.
 - **Outfit images show, if set, the user and, opted in, the day's occasion** (decided 2026-12-18). By default every outfit image is set in a neutral studio. With `scene_from_appointments` on (in the `imaging` section of `settings.json`), the scene follows the day's appointments, but only through the dress code the domain infers from them (no appointments: still the studio). Appointment titles and places never leave the app, so nothing private from the calendar goes to the image provider, and an outfit's image is reused across days with the same occasion. The user may set one photo of themselves; it becomes the first reference image, so the outfit is shown on them. Both are part of the image key.
 - **Image renders never block; the OS scheduler drives them** (decided 2026-12-18). The app will most likely run on low-end hardware (a small home server or single-board computer), so no process of ours stays in memory waiting for images, and nothing waits on a render. A FLUX render takes from seconds to minutes, so the image generator port is split in two: `start` submits and returns a job token at once, `check` asks once and returns the image or nothing yet. The renders under way, with their start times, and the last failure of each are a file (`renders.json`), so they survive between processes. A render still not done after `render_timeout_min` counts as failed, so a job that never finishes cannot hold its outfit forever. The operating system's scheduler runs two short commands: `render` once a day (curate the day and start its renders) and `collect` every few minutes (store what is ready). Both exit as soon as their work is done, so between runs the app uses no memory or CPU, and a reboot or a crash loses nothing. `collect` with no render under way reads one file and exits, so running it every minute costs next to nothing. Cron on Linux and macOS, Task Scheduler on Windows; `outfit-planner schedule` prints the entries, and the user installs them, so the app never changes their system behind their back. Rejected: a background thread or worker process that polls (it keeps a Python process resident and dies with it, losing its renders), and BFL's webhooks (they need a public HTTPS endpoint on the user's machine). Until an image is stored, a UI shows a placeholder.

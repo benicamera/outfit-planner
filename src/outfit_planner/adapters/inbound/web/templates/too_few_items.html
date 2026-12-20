@@ -3,7 +3,8 @@
 {% block main %}
 <div class="empty">
 <h1>Not enough clothes yet</h1>
-<p>Your wardrobe has too few items for three outfits today. Each outfit needs a top and a bottom, or a one-piece, and a pair of shoes. Add your clothes with a photo of each, and the day's outfits show up here.</p>
+<p>{{ supply|supply_sentence(day|for_day(today)) }}</p>
+<p>Add your clothes with a photo of each, and the day's outfits show up here.</p>
 <p><a class="button" href="{{ url_for('new_item') }}">Add an item</a></p>
 </div>
 {% endblock %}

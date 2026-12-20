@@ -27,7 +27,7 @@ from outfit_planner.adapters.outbound.storage.files import (
 )
 from outfit_planner.adapters.outbound.weather.open_meteo import NoWeather, OpenMeteoWeather
 from outfit_planner.application.curate_day import CurateDay
-from outfit_planner.application.day_view import GetDayView
+from outfit_planner.application.day_view import GetDaySupply, GetDayView
 from outfit_planner.application.history import GetHistory
 from outfit_planner.application.ports import (
     AppointmentSource,
@@ -105,6 +105,7 @@ class App:
     collect_images: CollectImages
     outfit_image: GetOutfitImage
     day_view: GetDayView
+    day_supply: GetDaySupply
     history: GetHistory
     wardrobe_view: GetWardrobeView
     images: FileImageStore
@@ -148,6 +149,7 @@ def build_app(data_dir: Path) -> App:
         settings.curation,
         scene_from_appointments=settings.imaging.scene_from_appointments,
     )
+    supply = GetDaySupply(wardrobe, suggestions)
     return App(
         curate_day=CurateDay(wardrobe, suggestions, weather, calendar, curator, clock),
         reroll_day=RerollDay(wardrobe, suggestions, curator, clock),
@@ -171,7 +173,8 @@ def build_app(data_dir: Path) -> App:
             timeout=timedelta(minutes=settings.imaging.render_timeout_min),
         ),
         outfit_image=GetOutfitImage(images),
-        day_view=GetDayView(plan, suggestions, wardrobe, images, renders),
+        day_view=GetDayView(plan, supply, suggestions, wardrobe, images, renders),
+        day_supply=supply,
         history=GetHistory(suggestions, wardrobe),
         wardrobe_view=GetWardrobeView(wardrobe, suggestions),
         images=images,

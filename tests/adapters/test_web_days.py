@@ -31,9 +31,16 @@ JPEG = b"\xff\xd8\xff\xe0an outfit image"
 def data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A data folder with the wardrobe of `tests.adapters.test_web` in it."""
     monkeypatch.delenv("BFL_API_KEY", raising=False)
-    folder = tmp_path / "data"
+    return stocked(tmp_path / "data")
+
+
+def stocked(folder: Path, *names: str) -> Path:
+    """Adds the items of `tests.adapters.test_web`'s wardrobe with these names, or all of
+    them, to the data folder."""
     app = build_app(folder)
     for shade, (name, category, warmth, dry) in enumerate(WARDROBE):
+        if names and name not in names:
+            continue
         ok, photo = cv2.imencode(".png", np.full((8, 8, 3), shade * 16, dtype=np.uint8))
         assert ok
         details = ItemDetails(name, category, warmth, frozenset({DressCode.CASUAL}), waterproof=dry)
@@ -175,10 +182,45 @@ def test_tomorrow_is_linked_from_today_and_curated_ahead(client: FlaskClient, da
     assert f'<a class="text-button" href="/day/{TOMORROW}">See tomorrow\'s outfits</a>' in today
     assert day_title(TOMORROW, TODAY) in tomorrow
     assert tomorrow.count("Wear this") == 3
-    assert "Show three new outfits" in tomorrow
+    assert "Show new outfits" in tomorrow
     assert rerolled.location == f"/day/{TOMORROW}"
     assert "Here are three new outfits. Undo" in text(page(client, rerolled.location))
     assert build_app(data).suggestions.get(TOMORROW) is not None
+
+
+def test_a_small_wardrobe_shows_its_few_outfits_on_any_day_and_names_the_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("BFL_API_KEY", raising=False)
+    folder = stocked(tmp_path / "data", "tee", "sweater", "jeans", "sneakers")
+    lived(folder, YESTERDAY, wore=2)
+    client = create_app(folder).test_client()
+    seen_all = "You have seen every outfit your wardrobe makes for tomorrow."
+
+    past = text(page(client, f"/day/{YESTERDAY}"))
+    ahead = text(page(client, f"/day/{TOMORROW}"))
+    refused = client.post(f"/day/{TOMORROW}/reroll", headers=SAME_SITE)
+
+    assert "Outfit 2 of 2" in past
+    assert "Worn yesterday" in past
+    assert "Your wardrobe makes" not in past
+    assert "every outfit" not in past
+    assert "Outfit 2 of 2" in ahead
+    assert "Your wardrobe makes only 2 outfits for tomorrow." in ahead
+    assert seen_all in ahead
+    assert text(page(client, refused.location)).count(seen_all) == 2
+
+
+def test_a_wardrobe_that_makes_no_outfit_names_the_day_it_was_opened_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("BFL_API_KEY", raising=False)
+    folder = stocked(tmp_path / "data", "tee", "sneakers")
+
+    ahead = text(page(create_app(folder).test_client(), f"/day/{TOMORROW}"))
+
+    assert "Not enough clothes yet" in ahead
+    assert "Your wardrobe makes no outfit for tomorrow." in ahead
 
 
 def test_a_date_in_the_query_opens_that_day(client: FlaskClient) -> None:

@@ -7,7 +7,8 @@
 
 {% block main %}
 {% set on_day = view.day|when(today) %}
-<div class="today" data-status="{{ url_for('image_states', day=view.day) }}">
+{% set few = "" if past else view.supply|supply_sentence(view.day|for_day(today)) %}
+<div class="today{% if few %} few-outfits{% endif %}" data-status="{{ url_for('image_states', day=view.day) }}">
 
 <div class="day">
 <h1>{{ view.day|day_title(today) }}</h1>
@@ -15,6 +16,7 @@
 <p class="weather">{{ view.weather|weather_sentence }}</p>
 {% set agenda = view.appointments|appointments_sentence %}
 {% if agenda %}<p class="agenda">{{ agenda }}</p>{% endif %}
+{% if few %}<p class="few">{{ few }}</p>{% endif %}
 </div>
 
 <div class="feed">
@@ -42,6 +44,7 @@
 <div>
 <p class="short-date">{{ view.day|short_date }}</p>
 <p>{{ view.weather|weather_short }}</p>
+{% if few %}<p class="few">{{ few }}</p>{% endif %}
 </div>
 <div class="overlay-links">
 {% if view.day != today %}<a href="{{ url_for('day_page') }}">Today</a>{% endif %}
@@ -56,8 +59,9 @@
 </div>
 
 <div class="more">
-{% if not past %}<form method="post" action="{{ url_for('reroll', day=view.day) }}"><button class="text-button"{% if not view.can_reroll %} disabled{% endif %}>Show three new outfits</button></form>
-{% if not view.can_reroll %}<p class="hint">New outfits are available until you wear one.</p>{% endif %}{% endif %}
+{% if not past %}<form method="post" action="{{ url_for('reroll', day=view.day) }}"><button class="text-button"{% if not view.can_reroll %} disabled{% endif %}>Show new outfits</button></form>
+{% if not view.supply.new %}<p class="hint">You have seen every outfit your wardrobe makes {{ view.day|for_day(today) }}.</p>
+{% elif not view.can_reroll %}<p class="hint">New outfits are available until you wear one.</p>{% endif %}{% endif %}
 {% if view.earlier %}<a class="text-button" href="{{ url_for('earlier', day=view.day) }}">Show earlier outfits ({{ view.earlier|length }})</a>{% endif %}
 <a class="text-button" href="{{ url_for('wore', day=view.day) }}">I wore something else</a>
 {% if view.day == today %}<a class="text-button" href="{{ day_url(tomorrow) }}">See tomorrow's outfits</a>{% endif %}
