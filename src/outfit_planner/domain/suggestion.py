@@ -17,9 +17,11 @@ from outfit_planner.domain.outfit import Outfit
 from outfit_planner.domain.wardrobe import ItemId
 
 OUTFITS_PER_ROUND = 3
+"""The most outfits a round offers. A wardrobe that makes fewer new ones offers what it has."""
 
 Candidate = Collection[ItemId]
-Round = tuple[Outfit, Outfit, Outfit]
+Round = tuple[Outfit, ...]
+"""One to `OUTFITS_PER_ROUND` distinct outfits."""
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,8 @@ class DailySuggestion:
     def __post_init__(self) -> None:
         if not self.rounds:
             raise DomainError("a day has at least one round")
+        if not all(1 <= len(round_) <= OUTFITS_PER_ROUND for round_ in self.rounds):
+            raise DomainError(f"a round has one to {OUTFITS_PER_ROUND} outfits")
 
     @classmethod
     def start(cls, ctx: CurationContext, candidates: Iterable[Candidate]) -> DailySuggestion:
@@ -50,8 +54,10 @@ class DailySuggestion:
         return dataclasses.replace(self, rounds=(*self.rounds, new_round))
 
     def choose(self, index: int) -> DailySuggestion:
-        if not 0 <= index < OUTFITS_PER_ROUND:
-            raise InvalidChoice(f"choose 0 to {OUTFITS_PER_ROUND - 1}, got {index}")
+        count = len(self.current_round)
+        if not 0 <= index < count:
+            offer = "only outfit 1 is" if count == 1 else f"outfits 1 to {count} are"
+            raise InvalidChoice(f"{offer} on offer, not {index + 1}")
         return dataclasses.replace(self, worn=self.current_round[index])
 
     def wear(self, outfit: Outfit) -> DailySuggestion:
@@ -80,6 +86,8 @@ class DailySuggestion:
 def _pick_round(
     ctx: CurationContext, candidates: Iterable[Candidate], already_offered: frozenset[Outfit]
 ) -> Round:
+    """The first `OUTFITS_PER_ROUND` candidates that are new, distinct, valid outfits of
+    available items, or as many as there are."""
     active = {item.id: item for item in ctx.available}
     picked: list[Outfit] = []
     for candidate in candidates:
@@ -93,5 +101,11 @@ def _pick_round(
             continue
         picked.append(outfit)
         if len(picked) == OUTFITS_PER_ROUND:
-            return (picked[0], picked[1], picked[2])
-    raise NotEnoughOutfits(f"found {len(picked)} new outfits, need {OUTFITS_PER_ROUND}")
+            break
+    if not picked:
+        raise NotEnoughOutfits(
+            f"you have seen every outfit your wardrobe makes for {ctx.day}"
+            if already_offered
+            else f"your wardrobe makes no outfit for {ctx.day}"
+        )
+    return tuple(picked)

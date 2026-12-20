@@ -211,8 +211,7 @@ def _decode_day(day: date, raw: object) -> DailySuggestion:
 
 
 def _decode_round(raw: object) -> Round:
-    first, second, third = (_decode_outfit(each) for each in _list(raw))
-    return (first, second, third)
+    return tuple(_decode_outfit(each) for each in _list(raw))
 
 
 def _decode_outfit(raw: object) -> Outfit:
