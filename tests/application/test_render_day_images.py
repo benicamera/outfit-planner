@@ -1,3 +1,4 @@
+import logging
 from datetime import date
 
 import pytest
@@ -253,3 +254,19 @@ def test_a_render_that_does_not_start_is_reported_and_left_for_the_next_run() ->
 
     assert started == Started(2, ["model refused"])
     assert world.key(C) not in world.jobs.jobs
+
+
+def test_a_render_that_fails_is_logged_by_its_items_not_its_key(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    world = World()
+    world.generator.refused = {frozenset(C)}
+    world.generator.failing = {frozenset(B)}
+
+    with caplog.at_level(logging.WARNING):
+        world.render()
+
+    assert caplog.messages == [
+        "rendering dress, sneakers did not start: model refused",
+        "rendering an outfit failed, started again later: model unavailable",
+    ]

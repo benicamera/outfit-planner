@@ -15,6 +15,7 @@ from outfit_planner.application.ports import (
     UserPhotoStore,
     WardrobeRepository,
 )
+from outfit_planner.application.wardrobe import item_order
 from outfit_planner.domain.curation import DEFAULT_SETTINGS, CurationSettings, required_dress_code
 from outfit_planner.domain.errors import DayNotFound
 from outfit_planner.domain.outfit import Outfit, OutfitKey, outfit_key
@@ -102,7 +103,10 @@ class RenderDayImages:
             try:
                 job = self.generator.start(references, renders.occasion, renders.person)
             except ImageGenerationFailed as error:
-                logger.warning("rendering outfit %s did not start: %s", render.key, error)
+                names = ", ".join(
+                    item.details.name for item in sorted(render.items, key=item_order)
+                )
+                logger.warning("rendering %s did not start: %s", names, error)
                 failures.append(str(error))
                 continue
             self.jobs.put(render.key, job)
@@ -133,7 +137,7 @@ class CollectImages:
             try:
                 image = self.generator.check(job)
             except ImageGenerationFailed as error:
-                logger.warning("rendering outfit %s failed, started again later: %s", key, error)
+                logger.warning("rendering an outfit failed, started again later: %s", error)
                 self.jobs.remove(key)
                 failed += 1
                 continue
