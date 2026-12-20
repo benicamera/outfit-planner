@@ -8,6 +8,7 @@ from werkzeug.test import TestResponse
 
 from outfit_planner.adapters.inbound.web.app import create_app
 from outfit_planner.adapters.inbound.web.settings_form import raw_of, values_of
+from outfit_planner.adapters.outbound.imaging.bfl_flux import BflSettings
 from outfit_planner.config import Location, Settings, load_settings, parse_settings
 from outfit_planner.domain.curation import CurationSettings
 from outfit_planner.domain.wardrobe import DressCode
@@ -57,6 +58,7 @@ def test_the_form_reads_back_the_settings_it_shows() -> None:
             dress_code_keywords={DressCode.FORMAL: ("gala",)},
         ),
         location=Location(52.52, 13.41, "Europe/Berlin"),
+        imaging=BflSettings(render_timeout_min=45),
     )
 
     for settings in (Settings(), custom):
@@ -93,6 +95,16 @@ def test_a_refused_form_saves_nothing_and_keeps_what_was_typed(
     assert response.status_code == 400
     page = response.get_data(as_text=True)
     assert 'value="150"' in page
+    assert not (data / "settings.json").exists()
+
+
+def test_a_render_timeout_out_of_range_is_refused_by_its_label(
+    client: FlaskClient, data: Path
+) -> None:
+    response = _save(client, imaging__render_timeout_min="0")
+
+    assert response.status_code == 400
+    assert "Render timeout (min) must be 1 to 1440." in response.get_data(as_text=True)
     assert not (data / "settings.json").exists()
 
 

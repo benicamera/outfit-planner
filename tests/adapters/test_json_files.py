@@ -1,16 +1,19 @@
-from datetime import datetime, timedelta
+import json
+import re
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from outfit_planner.adapters.outbound.persistence.json_files import (
+    LONG_AGO,
     CorruptStore,
-    JsonRenderJobs,
+    JsonRenders,
     JsonSuggestions,
     JsonWardrobe,
 )
-from outfit_planner.application.ports import RenderJob
+from outfit_planner.application.ports import FailureReason, RenderFailed, Rendering, RenderJob
 from outfit_planner.domain.context import Appointment, DailyWeather
 from outfit_planner.domain.curation import RuleBasedCurator
 from outfit_planner.domain.errors import ItemNotFound
@@ -82,6 +85,7 @@ def test_a_retired_item_is_kept_but_not_active(tmp_path: Path) -> None:
 
     fresh = JsonWardrobe(path)
     assert fresh.active_items() == [jeans]
+    assert fresh.retired_items() == [tee.retire()]
     assert fresh.get_many([tee.id, jeans.id]) == [tee.retire(), jeans]
 
 
@@ -108,6 +112,30 @@ def test_a_day_with_rerolls_and_another_worn_outfit_reads_back_equal(tmp_path: P
     JsonSuggestions(tmp_path / "days").save(day)
 
     assert JsonSuggestions(tmp_path / "days").get(DAY) == day
+
+
+def test_a_day_with_an_undone_reroll_reads_back_equal(tmp_path: Path) -> None:
+    ctx = context(weather=RAINY, appointments=[MEETING, DINNER])
+    rerolled = a_day().reroll(ctx, RuleBasedCurator().candidates(ctx))
+    JsonSuggestions(tmp_path).save(rerolled.undo_reroll())
+
+    read = JsonSuggestions(tmp_path).get(DAY)
+
+    assert read == rerolled.undo_reroll()
+    assert read is not None and read.offered == rerolled.offered
+
+
+def test_a_day_file_written_before_undo_existed_reads_with_nothing_withdrawn(
+    tmp_path: Path,
+) -> None:
+    day = a_day()
+    JsonSuggestions(tmp_path).save(day)
+    path = tmp_path / f"{DAY}.json"
+    stored = json.loads(path.read_text())
+    del stored["withdrawn"]
+    path.write_text(json.dumps(stored))
+
+    assert JsonSuggestions(tmp_path).get(DAY) == day
 
 
 @pytest.mark.parametrize(
@@ -172,10 +200,34 @@ def test_an_unsaved_day_is_none_and_no_folder_is_no_history(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(
     "text",
-    ["{", '{"rounds": []}', '{"rounds": [[["a"]]], "weather": null}', "[]"],
+    ["", "{", '{"rounds": []}', '{"rounds": [[["a"]]], "weather": null}', "[]"],
 )
-def test_a_day_file_that_does_not_decode_is_corrupt(tmp_path: Path, text: str) -> None:
+def test_a_day_file_that_does_not_decode_is_moved_aside_and_the_day_is_unsaved(
+    tmp_path: Path, text: str, caplog: pytest.LogCaptureFixture
+) -> None:
     (tmp_path / "2026-12-17.json").write_text(text, encoding="utf-8")
+
+    assert JsonSuggestions(tmp_path).get(DAY) is None
+
+    [aside] = tmp_path.iterdir()
+    assert re.fullmatch(r"2026-12-17\.json\.\w+\.damaged", aside.name)
+    assert aside.read_text(encoding="utf-8") == text
+    assert aside.name in caplog.text
+
+
+def test_a_damaged_earlier_day_leaves_the_rest_of_the_history(tmp_path: Path) -> None:
+    suggestions = JsonSuggestions(tmp_path)
+    for offset in (-3, -1):
+        suggestions.save(_on(a_day(), offset))
+    (tmp_path / "2026-12-15.json").write_bytes(b"")
+
+    history = JsonSuggestions(tmp_path).history_before(DAY)
+
+    assert [day.day for day in history] == [DAY - timedelta(days=3), DAY - timedelta(days=1)]
+
+
+def test_a_day_file_that_cannot_be_read_is_corrupt(tmp_path: Path) -> None:
+    (tmp_path / "2026-12-17.json").mkdir()
 
     with pytest.raises(CorruptStore, match=r"2026-12-17\.json"):
         JsonSuggestions(tmp_path).get(DAY)
@@ -192,29 +244,52 @@ def test_a_wardrobe_file_that_does_not_decode_is_corrupt(tmp_path: Path, text: s
         JsonWardrobe(tmp_path / "wardrobe.json").active_items()
 
 
-def test_render_jobs_are_kept_until_removed(tmp_path: Path) -> None:
+STARTED = datetime(2026, 12, 17, 6, 30, tzinfo=UTC)
+JOB = RenderJob("https://api.bfl.ai/v1/get_result?id=1")
+
+
+def test_renders_under_way_and_failed_are_kept_until_removed(tmp_path: Path) -> None:
     path = tmp_path / "renders.json"
-    JsonRenderJobs(path).put(OutfitKey("a"), RenderJob("https://api.bfl.ai/v1/get_result?id=1"))
-    JsonRenderJobs(path).put(OutfitKey("b"), RenderJob("https://api.bfl.ai/v1/get_result?id=2"))
+    failed = RenderFailed(FailureReason.TIMED_OUT, "no image after 30 minutes", STARTED)
+    JsonRenders(path).put(OutfitKey("a"), Rendering(JOB, STARTED))
+    JsonRenders(path).put(OutfitKey("b"), Rendering(JOB, STARTED))
+    JsonRenders(path).put(OutfitKey("b"), failed)
 
-    JsonRenderJobs(path).remove(OutfitKey("a"))
-    JsonRenderJobs(path).remove(OutfitKey("unknown"))
+    JsonRenders(path).remove(OutfitKey("unknown"))
+    kept = JsonRenders(path).all()
+    JsonRenders(path).remove(OutfitKey("a"))
 
-    assert JsonRenderJobs(path).pending() == {
-        OutfitKey("b"): RenderJob("https://api.bfl.ai/v1/get_result?id=2")
+    assert kept == {OutfitKey("a"): Rendering(JOB, STARTED), OutfitKey("b"): failed}
+    assert JsonRenders(path).all() == {OutfitKey("b"): failed}
+
+
+def test_no_render_file_is_no_render_at_all(tmp_path: Path) -> None:
+    assert JsonRenders(tmp_path / "renders.json").all() == {}
+
+
+def test_a_job_saved_without_its_start_counts_as_started_long_ago(tmp_path: Path) -> None:
+    (tmp_path / "renders.json").write_text(json.dumps({"a": JOB}), encoding="utf-8")
+
+    assert JsonRenders(tmp_path / "renders.json").all() == {
+        OutfitKey("a"): Rendering(JOB, LONG_AGO)
     }
 
 
-def test_no_render_file_is_no_render_under_way(tmp_path: Path) -> None:
-    assert JsonRenderJobs(tmp_path / "renders.json").pending() == {}
-
-
-@pytest.mark.parametrize("text", ["[]", '{"a": 1}', "{"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[]",
+        '{"a": 1}',
+        "{",
+        '{"a": {"job": "x", "started": "2026-12-17T06:30:00"}}',
+        '{"a": {"failed": "melted", "detail": "", "at": "2026-12-17T06:30:00+00:00"}}',
+    ],
+)
 def test_a_render_file_that_does_not_decode_is_corrupt(tmp_path: Path, text: str) -> None:
     (tmp_path / "renders.json").write_text(text, encoding="utf-8")
 
     with pytest.raises(CorruptStore, match=r"renders\.json"):
-        JsonRenderJobs(tmp_path / "renders.json").pending()
+        JsonRenders(tmp_path / "renders.json").all()
 
 
 def _on(day: DailySuggestion, offset: int) -> DailySuggestion:

@@ -1,3 +1,4 @@
+import html
 import io
 import json
 import re
@@ -7,6 +8,7 @@ import sys
 import threading
 import time
 import urllib.request
+from collections import Counter
 from collections.abc import Iterator
 from datetime import date, timedelta
 from html.parser import HTMLParser
@@ -20,12 +22,15 @@ from werkzeug.test import TestResponse
 
 from outfit_planner.adapters.inbound.web.app import create_app
 from outfit_planner.adapters.inbound.web.format import long_date, short_date
+from outfit_planner.adapters.outbound.imaging.shrink import STORED_MAX_PIXELS
+from outfit_planner.adapters.outbound.storage import files
 from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.ports import Image
 from outfit_planner.bootstrap import build_app
 from outfit_planner.config import Settings, save_settings
 from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode, ItemDetails
 from tests.adapters.fake_bfl import API_KEY, FakeBfl, running
+from tests.builders import oversized_png
 
 WARDROBE = [
     ("tee", Category.TOP, 1, False),
@@ -110,6 +115,12 @@ def _worn(data: Path) -> list[str] | None:
     if day is None or day.worn is None:
         return None
     return sorted(item.details.name for item in app.wardrobe.get_many(day.worn.item_ids))
+
+
+def _undo(page: str) -> str:
+    """Where the Undo button of the page's notice sends its form."""
+    [action] = re.findall(r'<form method="post" action="([^"]+)"><button[^>]*>Undo</button>', page)
+    return html.unescape(action)
 
 
 def _outfits(data: Path) -> list[list[str]]:
@@ -202,6 +213,29 @@ def test_opening_today_starts_the_pictures_once(
     assert first.count("Your picture is being drawn. It takes a few minutes.") == 3
     assert again == first
     assert len(bfl.submitted) == 3
+
+
+def test_a_picture_whose_item_photo_is_gone_could_not_be_drawn_and_the_others_are(
+    items: dict[str, ClothingItem], data: Path, bfl: FakeBfl
+) -> None:
+    bfl.statuses = ["Pending"]
+    app = build_app(data)
+    app.curate_day(date.today())
+    outfits = [outfit.items for outfit in app.day_view(date.today()).outfits]
+    count = Counter(item.id for outfit in outfits for item in outfit)
+    lost = next(item for outfit in outfits for item in outfit if count[item.id] == 1)
+    for photo in (data / "photos").glob(f"{lost.photo}.*"):
+        photo.unlink()
+    client = create_app(data).test_client()
+
+    page = text(_page(client))
+    states = client.get("/images/status").get_json()
+
+    assert page.count("Your picture could not be drawn.") == 1
+    assert page.count("Your picture is being drawn.") == 2
+    assert sorted(states.values()) == ["failed", "rendering", "rendering"]
+    assert client.get(f"/photos/{lost.photo}").status_code == 404
+    assert len(bfl.submitted) == 2
 
 
 def test_a_stored_picture_is_shown_and_served(
@@ -323,6 +357,70 @@ def test_wearing_an_outfit_marks_it_worn_today(
     assert "New outfits are available until you wear one." in page
 
 
+def test_wearing_an_outfit_is_undone_from_its_notice(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    _page(client)
+    worn = _page(client, _post(client, "/wear/2").location)
+
+    response = _post(client, _undo(worn))
+    page = text(_page(client, response.location))
+
+    assert "You are wearing outfit 2 today. Undo" in text(worn)
+    assert response.location == "/?outfit=2#outfit-2"
+    assert _worn(data) is None
+    assert "Nothing is marked as worn today." in page
+    assert page.count("Wear this") == 3
+    assert "Undo" not in page
+
+
+def test_new_outfits_are_undone_from_their_notice_and_not_offered_again(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    _page(client)
+    before = _outfits(data)
+    rerolled_page = _page(client, _post(client, "/reroll").location)
+    rerolled = _outfits(data)
+
+    response = _post(client, _undo(rerolled_page))
+    page = text(_page(client, response.location))
+    undone = _outfits(data)
+    _post(client, "/reroll")
+
+    assert "Here are three new outfits. Undo" in text(rerolled_page)
+    assert response.location == "/"
+    assert "The outfits from before are back." in page
+    assert "Show earlier outfits" not in page
+    assert undone == before
+    offered = {tuple(each) for each in [*before, *rerolled]}
+    assert not {tuple(each) for each in _outfits(data)} & offered
+
+
+def test_an_outfit_recorded_as_worn_is_undone_from_its_notice(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    chosen = [items[name].id for name in ("dress", "boots", "coat")]
+    recorded = _page(client, _post(client, "/wore", {"item": chosen}).location)
+
+    _post(client, _undo(recorded))
+
+    assert "Saved what you wore today. Undo" in text(recorded)
+    assert _worn(data) is None
+
+
+@pytest.mark.parametrize("url", ["/undo/choice", "/undo/reroll"])
+def test_an_undo_with_nothing_to_undo_says_so(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path, url: str
+) -> None:
+    _page(client)
+    before = _outfits(data)
+
+    response = _post(client, url)
+
+    assert "There is nothing to undo." in text(_page(client, response.location))
+    assert (_outfits(data), _worn(data)) == (before, None)
+
+
 def test_new_outfits_replace_the_three_shown(
     client: FlaskClient, items: dict[str, ClothingItem], data: Path
 ) -> None:
@@ -349,7 +447,7 @@ def test_new_outfits_are_refused_once_one_is_worn(
     response = _post(client, "/reroll")
     page = text(_page(client, response.location))
 
-    assert "You have worn an outfit today, so there are no new ones to show." in page
+    assert "You have worn an outfit today, so today's outfits stay as they are." in page
     assert _outfits(data) == worn
 
 
@@ -405,7 +503,7 @@ def test_an_earlier_outfit_can_still_be_worn(
     assert _worn(data) == sorted(first)
 
 
-@pytest.mark.parametrize("url", ["/wear/1", "/reroll", "/wore"])
+@pytest.mark.parametrize("url", ["/wear/1", "/reroll", "/wore", "/undo/choice", "/undo/reroll"])
 @pytest.mark.parametrize(
     "headers",
     [{}, {"Origin": "http://attacker.example"}, {"Referer": "http://attacker.example/x"}],
@@ -458,6 +556,58 @@ def test_a_choice_waits_until_no_command_holds_the_folder(
     assert stored_meanwhile is None
     assert answered.is_set()
     assert _worn(data) == sorted(_outfits(data)[0])
+
+
+def test_a_page_says_busy_while_a_command_holds_the_folder_too_long(
+    client: FlaskClient, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(files, "LOCK_TIMEOUT_S", 0.2)
+
+    with folder_lock(data):
+        response = client.get("/wardrobe?type=shoes")
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "5"
+    assert "Busy for a moment" in text(response.get_data(as_text=True))
+    assert 'href="/wardrobe?type=shoes"' in response.get_data(as_text=True)
+
+
+def test_a_damaged_day_file_of_today_is_curated_again(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    (data / "days").mkdir()
+    (data / "days" / f"{date.today().isoformat()}.json").write_text('{"rounds": [', "utf-8")
+
+    page = text(_page(client))
+
+    outfits = _outfits(data)
+    assert len(outfits) == 3
+    for number, names in enumerate(outfits, start=1):
+        assert f"Outfit {number} of 3 {' '.join(names)}" in page
+
+
+def test_a_damaged_wardrobe_file_is_named_on_a_friendly_error_page(
+    client: FlaskClient, data: Path
+) -> None:
+    (data / "wardrobe.json").write_text("not json", encoding="utf-8")
+
+    response = client.get("/")
+
+    assert response.status_code == 500
+    page = text(response.get_data(as_text=True))
+    assert "Something went wrong" in page
+    assert "wardrobe.json" in page
+
+
+def test_an_unexpected_error_shows_a_friendly_page(client: FlaskClient, data: Path) -> None:
+    (data / "photos").write_text("not a folder", encoding="utf-8")
+
+    response = _post(client, "/wardrobe/add", _add_form())
+
+    assert response.status_code == 500
+    page = text(response.get_data(as_text=True))
+    assert "Something went wrong" in page
+    assert "outfit-planner serve shows what happened" in page
 
 
 def test_the_status_of_the_pictures_follows_their_renders(
@@ -518,6 +668,7 @@ def test_the_wardrobe_shows_every_item_with_its_photo(
         ("top", ["sweater", "tee"]),
         ("one-piece", ["dress"]),
         ("wash", []),
+        ("retired", []),
         ("nonsense", [name for name, *_ in WARDROBE]),
     ],
 )
@@ -547,13 +698,32 @@ def test_an_item_is_added_with_its_photo(client: FlaskClient, data: Path) -> Non
     assert client.get(f"/photos/{shirt.photo}").data == _png(12)
 
 
+def test_a_large_photo_is_stored_shrunk(client: FlaskClient, data: Path) -> None:
+    ok, large = cv2.imencode(".png", np.full((3000, 2000, 3), 90, dtype=np.uint8))
+    assert ok
+    photo = (io.BytesIO(large.tobytes()), "shirt.png", "image/png")
+
+    client.post("/wardrobe/add", data=_add_form(photo=photo), headers=SAME_SITE)
+
+    [shirt] = build_app(data).wardrobe.active_items()
+    served = client.get(f"/photos/{shirt.photo}")
+    pixels = cv2.imdecode(np.frombuffer(served.data, np.uint8), cv2.IMREAD_COLOR)
+    assert served.mimetype == "image/jpeg"
+    assert pixels is not None
+    assert pixels.shape[0] * pixels.shape[1] <= STORED_MAX_PIXELS
+
+
 @pytest.mark.parametrize(
     ("fields", "refusal"),
     [
         ({"photo": None}, "Choose a photo of the item."),
         (
-            {"photo": (io.BytesIO(b"avif"), "shirt.avif", "image/avif")},
-            "The photo must be a BMP, JPEG, PNG, TIFF or WEBP image.",
+            {"photo": (io.BytesIO(b"hi\n"), "shirt.png", "image/png")},
+            "The photo is not a BMP, JPEG, PNG, TIFF or WEBP image.",
+        ),
+        (
+            {"photo": (io.BytesIO(oversized_png()), "shirt.png", "image/png")},
+            "The photo has more than 64 megapixels; save a smaller copy.",
         ),
         ({"dress_code": None}, "An item must suit at least one dress code."),
         ({"category": "hat"}, "Choose the kind of item."),
@@ -585,6 +755,144 @@ def test_a_retired_item_leaves_the_wardrobe(
     assert _headings(page) == ["sneakers"]
 
 
+def test_retiring_an_item_is_undone_from_its_notice(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    boots = items["boots"]
+    retired = _page(
+        client, _post(client, f"/wardrobe/{boots.id}/retire", {"type": "shoes"}).location
+    )
+
+    response = _post(client, _undo(retired))
+    page = _page(client, response.location)
+
+    assert "Retired boots. Past days still show it. Undo" in text(retired)
+    assert response.location == "/wardrobe?type=shoes"
+    assert "Restored boots. It can be suggested again." in text(page)
+    assert _headings(page) == ["boots", "sneakers"]
+    assert _stored(data, boots) == boots
+
+
+def _stored(data: Path, item: ClothingItem) -> ClothingItem:
+    [stored] = build_app(data).wardrobe.get_many([item.id])
+    return stored
+
+
+def test_the_edit_page_is_filled_in_with_the_item(
+    client: FlaskClient, items: dict[str, ClothingItem]
+) -> None:
+    coat = items["coat"]
+
+    page = _page(client, f"/wardrobe/{coat.id}/edit?type=outerwear")
+
+    assert "Edit coat" in text(page)
+    assert f'src="/photos/{coat.photo}"' in page
+    assert 'name="name" type="text" value="coat"' in page
+    assert '<option value="outerwear" selected>' in page
+    assert '<option value="4" selected>' in page
+    assert re.findall(r'value="(\w+)" checked', page) == ["casual"]
+    assert 'name="waterproof" checked' in page
+    assert 'name="type" value="outerwear"' in page
+
+
+def test_an_edited_item_keeps_its_photo_unless_a_new_one_is_chosen(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    tee = items["tee"]
+    form = _add_form(name="White tee", category="top", warmth="2", photo=None, type="top")
+
+    saved = _post(client, f"/wardrobe/{tee.id}/edit", form)
+    page = _page(client, saved.location)
+    edited = _stored(data, tee)
+    _post(client, f"/wardrobe/{tee.id}/edit", form | {"photo": (io.BytesIO(_png(14)), "t.png")})
+    rephotographed = _stored(data, tee)
+
+    assert (saved.status_code, saved.location) == (302, "/wardrobe?type=top")
+    assert "Saved White tee." in text(page)
+    assert sorted(_headings(page)) == ["White tee", "sweater"]
+    assert (edited.details.name, edited.details.warmth, edited.photo) == ("White tee", 2, tee.photo)
+    assert edited.details.colors == ("white", "blue")
+    assert edited.details.dress_codes == {DressCode.CASUAL, DressCode.SMART_CASUAL}
+    assert client.get(f"/photos/{rephotographed.photo}").data == _png(14)
+    assert rephotographed.details == edited.details
+
+
+def test_saving_the_edit_page_unchanged_changes_nothing(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    coat = items["coat"]
+    form: dict[str, object] = {
+        "name": "coat",
+        "category": "outerwear",
+        "warmth": "4",
+        "dress_code": "casual",
+        "waterproof": "on",
+    }
+
+    saved = _post(client, f"/wardrobe/{coat.id}/edit", form)
+
+    assert saved.status_code == 302
+    assert _stored(data, coat) == coat
+
+
+@pytest.mark.parametrize(
+    ("fields", "refusal"),
+    [
+        (
+            {"photo": (io.BytesIO(b"avif"), "shirt.avif", "image/avif")},
+            "The photo is not a BMP, JPEG, PNG, TIFF or WEBP image.",
+        ),
+        ({"dress_code": None}, "An item must suit at least one dress code."),
+        ({"warmth": "9"}, "Warmth must be 1 to 5, got 9."),
+        ({"name": "  "}, "An item needs a name."),
+    ],
+)
+def test_an_edit_that_cannot_be_saved_is_refused_on_the_form(
+    client: FlaskClient,
+    items: dict[str, ClothingItem],
+    data: Path,
+    fields: dict[str, object],
+    refusal: str,
+) -> None:
+    tee = items["tee"]
+
+    response = _post(client, f"/wardrobe/{tee.id}/edit", _add_form(photo=None) | fields)
+
+    page = response.get_data(as_text=True)
+    assert response.status_code == 400
+    assert refusal in text(page)
+    assert 'value="white, blue "' in page
+    assert _stored(data, tee) == tee
+
+
+def test_the_edit_page_of_an_unknown_item_is_not_found(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    assert client.get(f"/wardrobe/{'0' * 32}/edit").status_code == 404
+    assert client.get("/wardrobe/..%2Fwardrobe/edit").status_code == 404
+    assert _post(client, f"/wardrobe/{'0' * 32}/edit", _add_form()).status_code == 404
+
+
+def test_a_retired_item_is_listed_apart_and_can_be_restored(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    boots = items["boots"]
+    _post(client, f"/wardrobe/{boots.id}/retire")
+
+    retired = _page(client, "/wardrobe?type=retired")
+    restored = _post(client, f"/wardrobe/{boots.id}/restore", {"type": "retired"})
+    after = _page(client, restored.location)
+
+    assert _headings(retired) == ["boots"]
+    assert "7 items." in text(retired)
+    assert "Restore" in text(retired)
+    assert restored.location == "/wardrobe?type=retired"
+    assert "Restored boots. It can be suggested again." in text(after)
+    assert "Nothing is retired." in text(after)
+    assert _stored(data, boots) == boots
+    assert "8 items." in text(after)
+
+
 def test_a_washed_item_is_in_the_wash_for_its_days(client: FlaskClient, data: Path) -> None:
     client.post("/wardrobe/add", data=_add_form(wash_wears="3", wash_days="3"), headers=SAME_SITE)
     [shirt] = build_app(data).wardrobe.active_items()
@@ -609,7 +917,7 @@ def test_an_item_without_a_wash_cycle_is_not_washed(
     assert "In the wash until" not in text(page)
 
 
-@pytest.mark.parametrize("action", ["retire", "wash"])
+@pytest.mark.parametrize("action", ["retire", "restore", "wash"])
 def test_an_item_id_that_is_malformed_or_unknown_changes_nothing(
     client: FlaskClient, items: dict[str, ClothingItem], data: Path, action: str
 ) -> None:

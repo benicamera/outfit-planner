@@ -23,7 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import IO, cast
 
-from outfit_planner.adapters.outbound.imaging.shrink import shrink
+from outfit_planner.adapters.outbound.imaging.shrink import UnusablePhoto, shrink
 from outfit_planner.application.ports import (
     ApiKeyRefused,
     Image,
@@ -43,6 +43,7 @@ MAX_IMAGE_BYTES = 32 * 1024 * 1024
 """A 4 MP PNG is at most about 16 MB, so anything bigger is not the image."""
 MAX_SAFETY_TOLERANCE = 5
 """The API takes 0 (strictest) to 6, but 6 only with an approved moderation policy."""
+MAX_RENDER_TIMEOUT_MIN = 24 * 60
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 """The only hosts the API key may go to over plain HTTP: a local stand-in for the API."""
 
@@ -127,6 +128,8 @@ class BflSettings:
     reference_max_pixels: int = 1024 * 1024
     """Each reference photo is shrunk to this many pixels: BFL bills input megapixels."""
     request_timeout_s: float = 30
+    render_timeout_min: int = 30
+    """A render still not done after this many minutes counts as failed."""
     scene_from_appointments: bool = False
     """Opt-in: set each image in a scene for the dress code the day's appointments ask for.
     Off, every image is set in the scene for a day without appointments."""
@@ -157,6 +160,8 @@ class BflSettings:
             raise InvalidSettings(f"output_format must be one of {sorted(MEDIA_TYPES)}")
         if self.request_timeout_s <= 0:
             raise InvalidSettings("request_timeout_s must be positive")
+        if not 1 <= self.render_timeout_min <= MAX_RENDER_TIMEOUT_MIN:
+            raise InvalidSettings(f"render_timeout_min must be 1 to {MAX_RENDER_TIMEOUT_MIN}")
         unknown = sorted(self.scenes.keys() - DEFAULT_SCENES.keys())
         if unknown:
             raise InvalidSettings(f"unknown scenes: {', '.join(unknown)}")
@@ -285,7 +290,10 @@ class BflFluxImageGenerator:
         return body
 
     def _reference(self, photo: Image) -> str:
-        return _base64(shrink(photo, self.settings.reference_max_pixels))
+        try:
+            return _base64(shrink(photo, self.settings.reference_max_pixels))
+        except UnusablePhoto as error:
+            raise ImageGenerationFailed(f"a reference photo {error}") from error
 
     def _post(self, url: str, payload: dict[str, object]) -> object:
         request = urllib.request.Request(

@@ -1,21 +1,31 @@
-"""The wardrobe, the days and the renders under way as JSON files.
+"""The wardrobe, the days and the renders as JSON files.
 
 The wardrobe is one file, an object keyed by item id. Each day is its own file, named by
 its date. Categories are stored by value and dress codes by lower-case name, dates and
-times in ISO 8601. Every write replaces a whole file at once.
+times in ISO 8601. Every write replaces a whole file at once. A day file that does not
+decode is moved aside with a warning, so one damaged day never blocks the others.
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
+import tempfile
 from collections.abc import Callable, Collection
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import cast
 
 from outfit_planner.adapters.outbound.storage.files import write_atomically
-from outfit_planner.application.ports import RenderJob
+from outfit_planner.application.ports import (
+    FailureReason,
+    RenderFailed,
+    Rendering,
+    RenderJob,
+    RenderState,
+)
 from outfit_planner.domain.context import Appointment, DailyWeather
 from outfit_planner.domain.errors import DomainError, ItemNotFound
 from outfit_planner.domain.outfit import Outfit, OutfitKey
@@ -30,11 +40,19 @@ from outfit_planner.domain.wardrobe import (
     WashCycle,
 )
 
+logger = logging.getLogger(__name__)
+
 DAY_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.json")
+LONG_AGO = datetime.min.replace(tzinfo=UTC)
+"""When a render stored without its start time started: so long ago that it has timed out."""
 
 
 class CorruptStore(Exception):
-    """A stored file does not decode."""
+    """A stored file cannot be read or does not decode."""
+
+
+class _Undecodable(CorruptStore):
+    """A stored file was read but does not decode: it is empty, cut short or not a store."""
 
 
 class JsonWardrobe:
@@ -45,6 +63,9 @@ class JsonWardrobe:
 
     def active_items(self) -> list[ClothingItem]:
         return [item for item in self._load().values() if not item.retired]
+
+    def retired_items(self) -> list[ClothingItem]:
+        return [item for item in self._load().values() if item.retired]
 
     def get_many(self, ids: Collection[ItemId]) -> list[ClothingItem]:
         items = self._load()
@@ -80,27 +101,51 @@ class JsonSuggestions:
         _write(self.directory / f"{suggestion.day.isoformat()}.json", _encode_day(suggestion))
 
 
-class JsonRenderJobs:
-    """Satisfies `RenderJobs`: one file, an object from image key to job. A missing file is
-    no render under way."""
+class JsonRenders:
+    """Satisfies `Renders`: one file, an object from image key to `{"job", "started"}` for a
+    render under way or `{"failed", "detail", "at"}` for a failed one. A missing file is no
+    render at all. A job stored as a bare string, as before renders had a start time, counts
+    as started long ago."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
 
-    def pending(self) -> dict[OutfitKey, RenderJob]:
-        return _read(self.path, _decode_jobs) or {}
+    def all(self) -> dict[OutfitKey, RenderState]:
+        return _read(self.path, _decode_renders) or {}
 
-    def put(self, key: OutfitKey, job: RenderJob) -> None:
-        _write(self.path, self.pending() | {key: job})
+    def put(self, key: OutfitKey, state: RenderState) -> None:
+        self._save(self.all() | {key: state})
 
     def remove(self, key: OutfitKey) -> None:
-        jobs = self.pending()
-        if jobs.pop(key, None) is not None:
-            _write(self.path, jobs)
+        renders = self.all()
+        if renders.pop(key, None) is not None:
+            self._save(renders)
+
+    def _save(self, renders: dict[OutfitKey, RenderState]) -> None:
+        _write(self.path, {key: _encode_render(state) for key, state in renders.items()})
 
 
-def _decode_jobs(raw: object) -> dict[OutfitKey, RenderJob]:
-    return {OutfitKey(key): RenderJob(_str(job)) for key, job in _object(raw).items()}
+def _encode_render(state: RenderState) -> dict[str, object]:
+    match state:
+        case Rendering(job, started):
+            return {"job": job, "started": started.isoformat()}
+        case RenderFailed(reason, detail, at):
+            return {"failed": reason.value, "detail": detail, "at": at.isoformat()}
+
+
+def _decode_renders(raw: object) -> dict[OutfitKey, RenderState]:
+    return {OutfitKey(key): _decode_render(value) for key, value in _object(raw).items()}
+
+
+def _decode_render(raw: object) -> RenderState:
+    if isinstance(raw, str):
+        return Rendering(RenderJob(raw), LONG_AGO)
+    fields = _object(raw)
+    if "job" in fields:
+        return Rendering(RenderJob(_str(fields["job"])), _moment(fields["started"]))
+    return RenderFailed(
+        FailureReason(_str(fields["failed"])), _str(fields["detail"]), _moment(fields["at"])
+    )
 
 
 def _day_of(path: Path) -> date | None:
@@ -114,7 +159,17 @@ def _day_of(path: Path) -> date | None:
 
 
 def _read_day(path: Path) -> DailySuggestion | None:
-    return _read(path, lambda raw: _decode_day(date.fromisoformat(path.stem), raw))
+    """The stored day, or None when there is none. A file that does not decode is moved to a
+    name of its own beside it, which is not a day's name, so the day reads as never curated
+    and the file is kept for the user to look at."""
+    try:
+        return _read(path, lambda raw: _decode_day(date.fromisoformat(path.stem), raw))
+    except _Undecodable as error:
+        handle, aside = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".damaged")
+        os.close(handle)
+        path.replace(aside)
+        logger.warning("%s; moved it to %s and went on without that day", error, aside)
+        return None
 
 
 def _read[T](path: Path, decode: Callable[[object], T]) -> T | None:
@@ -128,7 +183,7 @@ def _read[T](path: Path, decode: Callable[[object], T]) -> T | None:
     try:
         return decode(json.loads(data))
     except (ValueError, KeyError, TypeError, RecursionError, DomainError) as error:
-        raise CorruptStore(f"cannot read {path}: {error!r}") from error
+        raise _Undecodable(f"cannot read {path}: {error!r}") from error
 
 
 def _write(path: Path, value: object) -> None:
@@ -187,12 +242,13 @@ def _decode_wash(raw: object) -> WashCycle:
 def _encode_day(day: DailySuggestion) -> dict[str, object]:
     weather, appointments = day.weather, day.appointments
     return {
-        "rounds": [[list(outfit.item_ids) for outfit in round_] for round_ in day.rounds],
+        "rounds": _encode_rounds(day.rounds),
         "weather": None if weather is None else _encode_weather(weather),
         "appointments": None
         if appointments is None
         else [_encode_appointment(each) for each in appointments],
         "worn": None if day.worn is None else list(day.worn.item_ids),
+        "withdrawn": _encode_rounds(day.withdrawn),
     }
 
 
@@ -200,14 +256,23 @@ def _decode_day(day: date, raw: object) -> DailySuggestion:
     fields = _object(raw)
     return DailySuggestion(
         day=day,
-        rounds=tuple(_decode_round(each) for each in _list(fields["rounds"])),
+        rounds=_decode_rounds(fields["rounds"]),
         weather=_optional(fields["weather"], _decode_weather),
         appointments=_optional(
             fields["appointments"],
             lambda value: tuple(_decode_appointment(each) for each in _list(value)),
         ),
         worn=_optional(fields["worn"], _decode_outfit),
+        withdrawn=_decode_rounds(fields.get("withdrawn", [])),
     )
+
+
+def _encode_rounds(rounds: tuple[Round, ...]) -> list[list[list[ItemId]]]:
+    return [[list(outfit.item_ids) for outfit in round_] for round_ in rounds]
+
+
+def _decode_rounds(raw: object) -> tuple[Round, ...]:
+    return tuple(_decode_round(each) for each in _list(raw))
 
 
 def _decode_round(raw: object) -> Round:
@@ -304,6 +369,13 @@ def _float(raw: object) -> float:
 
 def _date(raw: object) -> date:
     return date.fromisoformat(_str(raw))
+
+
+def _moment(raw: object) -> datetime:
+    moment = datetime.fromisoformat(_str(raw))
+    if moment.tzinfo is None:
+        raise ValueError(f"expected a time with its time zone, got {raw!r}")
+    return moment
 
 
 def _dress_code(raw: object) -> DressCode:

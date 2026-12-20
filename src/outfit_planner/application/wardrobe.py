@@ -62,6 +62,19 @@ class RetireItem:
 
 
 @dataclass(frozen=True)
+class UnretireItem:
+    """Brings a retired item back, so it can be suggested again."""
+
+    wardrobe: WardrobeRepository
+
+    def __call__(self, item_id: ItemId) -> ClothingItem:
+        [item] = self.wardrobe.get_many([item_id])
+        restored = item.unretire()
+        self.wardrobe.save(restored)
+        return restored
+
+
+@dataclass(frozen=True)
 class WashItem:
     """Washes an item by hand: it is in the wash from `day` for its cycle's days."""
 

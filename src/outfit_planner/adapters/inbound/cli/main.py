@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import mimetypes
 import os
 import sys
@@ -17,10 +18,20 @@ from outfit_planner.adapters.inbound.cli.format import (
     format_weather,
 )
 from outfit_planner.adapters.inbound.cli.schedule import schedule_entries
-from outfit_planner.adapters.outbound.imaging.shrink import READABLE
+from outfit_planner.adapters.outbound.imaging.shrink import (
+    STORED_MAX_PIXELS,
+    UnusablePhoto,
+    shrink,
+)
 from outfit_planner.adapters.outbound.persistence.json_files import CorruptStore
-from outfit_planner.adapters.outbound.storage.files import folder_lock
-from outfit_planner.application.ports import Image, SourceUnavailable, WardrobeRepository
+from outfit_planner.adapters.outbound.storage.files import FolderBusy, folder_lock
+from outfit_planner.application.ports import (
+    Image,
+    RenderFailed,
+    Rendering,
+    SourceUnavailable,
+    WardrobeRepository,
+)
 from outfit_planner.application.wardrobe import item_order
 from outfit_planner.bootstrap import App, build_app
 from outfit_planner.domain.errors import DayNotFound, DomainError, ItemNotFound
@@ -32,6 +43,10 @@ from outfit_planner.domain.wardrobe import (
     ItemId,
     WashCycle,
 )
+
+CATEGORIES = [each.value for each in Category]
+DRESS_CODES = [code.name.lower() for code in DressCode]
+ITEM_HELP = "the item's name, its id or a prefix of its id"
 
 
 class CliError(Exception):
@@ -55,7 +70,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except DayNotFound as error:
         print(f"error: {error} has no outfits yet, run `today` first", file=sys.stderr)
         return 1
-    except (CliError, DomainError, CorruptStore) as error:
+    except (CliError, DomainError, CorruptStore, FolderBusy) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     except OSError as error:
@@ -76,6 +91,11 @@ def _choose(app: App, args: argparse.Namespace) -> str:
     return _show(app, app.choose_outfit(_day(app, args.date), args.number - 1))
 
 
+def _undo(app: App, args: argparse.Namespace) -> str:
+    undo = app.undo_choice if args.what == "choice" else app.undo_reroll
+    return _show(app, undo(_day(app, args.date)))
+
+
 def _wore(app: App, args: argparse.Namespace) -> str:
     item_ids = [_resolve(app.wardrobe, ref) for ref in args.items]
     return _show(app, app.record_worn_outfit(_day(app, args.date), item_ids))
@@ -89,8 +109,9 @@ def _weather(app: App, args: argparse.Namespace) -> str:
 
 
 def _items(app: App, args: argparse.Namespace) -> str:
-    items = sorted(app.wardrobe.active_items(), key=item_order)
-    return "\n".join(format_item(item) for item in items) or "no items"
+    items = app.wardrobe.retired_items() if args.retired else app.wardrobe.active_items()
+    listed = "\n".join(format_item(item) for item in sorted(items, key=item_order))
+    return listed or ("no retired items" if args.retired else "no items")
 
 
 def _add(app: App, args: argparse.Namespace) -> str:
@@ -98,7 +119,7 @@ def _add(app: App, args: argparse.Namespace) -> str:
         name=args.name,
         category=Category(args.category),
         warmth=args.warmth,
-        dress_codes=frozenset(DressCode[code.upper()] for code in args.dress_code),
+        dress_codes=_dress_codes(args.dress_code),
         colors=tuple(args.color),
         description=args.description,
         waterproof=args.waterproof,
@@ -107,8 +128,38 @@ def _add(app: App, args: argparse.Namespace) -> str:
     return app.add_item(details, _photo(args.photo)).id
 
 
+def _edit(app: App, args: argparse.Namespace) -> str:
+    """Changes only what the options name; the photo goes through the same checks as `add`."""
+    [item] = app.wardrobe.get_many([_resolve(app.wardrobe, args.item)])
+    changes = {
+        "name": args.name,
+        "category": None if args.category is None else Category(args.category),
+        "warmth": args.warmth,
+        "dress_codes": None if args.dress_code is None else _dress_codes(args.dress_code),
+        "colors": () if args.no_colors else None if args.color is None else tuple(args.color),
+        "description": args.description,
+        "waterproof": args.waterproof,
+    }
+    details = dataclasses.replace(
+        item.details,
+        **{field: value for field, value in changes.items() if value is not None},
+        wash=_edited_wash(item.details.wash, args),
+    )
+    photo = None if args.photo is None else _photo(args.photo)
+    revised = app.revise_item(item.id, details, photo)
+    if revised == item:
+        return f"{item.details.name} is unchanged"
+    return f"edited {revised.details.name}"
+
+
 def _retire(app: App, args: argparse.Namespace) -> str:
-    return f"retired {app.retire_item(_resolve(app.wardrobe, args.item)).details.name}"
+    retired = app.retire_item(_resolve(app.wardrobe, args.item))
+    return f"retired {retired.details.name}; `unretire` brings it back"
+
+
+def _unretire(app: App, args: argparse.Namespace) -> str:
+    restored = app.unretire_item(_resolve(app.wardrobe, args.item, retired=True))
+    return f"restored {restored.details.name}"
 
 
 def _wash(app: App, args: argparse.Namespace) -> str:
@@ -124,9 +175,9 @@ def _render(app: App, args: argparse.Namespace) -> str:
     day = app.curate_day(_day(app, args.date)).day
     result = app.render_day_images(day)
     if result.failures and not result.started:
-        raise CliError(f"no image render started: {result.failures[0]}")
+        raise CliError(f"no image render started: {result.failures[0].detail}")
     lines = [f"started {result.started} image render(s) for {day}; `collect` stores them"]
-    lines += [f"not started: {failure}" for failure in result.failures]
+    lines += [f"not started: {failure.detail}" for failure in result.failures]
     return "\n".join(lines)
 
 
@@ -139,19 +190,22 @@ def _collect(app: App, args: argparse.Namespace) -> str:
 
 
 def _images(app: App, args: argparse.Namespace) -> str:
-    renders = app.plan_day_renders(_day(app, args.date))
-    pending = app.render_jobs.pending()
+    planned = app.plan_day_renders(_day(app, args.date))
+    renders = app.renders.all()
     lines: list[str] = []
-    for number, render in enumerate(renders.outfits, start=1):
+    for number, render in enumerate(planned.outfits, start=1):
         names = ", ".join(item.details.name for item in sorted(render.items, key=item_order))
         path = app.images.path(render.key)
+        state = renders.get(render.key)
         if path is not None:
-            state = str(path)
-        elif render.key in pending:
-            state = "pending, rendering"
+            shown = str(path)
+        elif isinstance(state, Rendering):
+            shown = "pending, rendering"
+        elif isinstance(state, RenderFailed):
+            shown = f"failed: {state.detail}; `render` tries again"
         else:
-            state = "pending, not started: run `render`"
-        lines.append(f"{number}. {names}: {state}")
+            shown = "pending, not started: run `render`"
+        lines.append(f"{number}. {names}: {shown}")
     return "\n".join(lines)
 
 
@@ -191,21 +245,25 @@ def _day(app: App, text: str | None) -> date:
         raise CliError(f"{text!r} is not a date such as 2026-12-17") from None
 
 
-def _resolve(wardrobe: WardrobeRepository, ref: str) -> ItemId:
-    """A full item id, or a prefix of exactly one active item's id."""
-    active = [item.id for item in wardrobe.active_items()]
-    matches = [item_id for item_id in active if item_id == ref] or [
-        item_id for item_id in active if item_id.startswith(ref)
-    ]
-    if len(matches) > 1:
-        shown = ", ".join(item_id[:SHORT_ID] for item_id in matches)
-        raise CliError(f"{ref!r} matches several items: {shown}")
-    if matches:
-        return matches[0]
+def _resolve(wardrobe: WardrobeRepository, ref: str, retired: bool = False) -> ItemId:
+    """The item with `ref` as its full id or, among the active items (the retired ones with
+    `retired`), the one with `ref` as its name in any case, else as a prefix of its id."""
+    items = wardrobe.retired_items() if retired else wardrobe.active_items()
+    name = ref.strip().casefold()
+    for matches in (
+        [item for item in items if item.id == ref],
+        [item for item in items if item.details.name.strip().casefold() == name],
+        [item for item in items if item.id.startswith(ref)],
+    ):
+        if len(matches) > 1:
+            shown = ", ".join(f"{item.id[:SHORT_ID]} {item.details.name}" for item in matches)
+            raise CliError(f"{ref!r} matches several items: {shown}")
+        if matches:
+            return matches[0].id
     try:
         [item] = wardrobe.get_many([ItemId(ref)])
     except ItemNotFound:
-        raise CliError(f"no item matches {ref!r}") from None
+        raise CliError(f"no {'retired ' if retired else ''}item matches {ref!r}") from None
     return item.id
 
 
@@ -220,16 +278,20 @@ def _text(value: str) -> str:
 
 
 def _photo(path: Path) -> Image:
+    """The photo in the file, decoded to prove it is one and shrunk to be stored."""
     media_type, _ = mimetypes.guess_type(path.name)
-    if media_type is None or not media_type.startswith("image/"):
-        raise CliError(f"{path} is not an image file")
-    if media_type not in READABLE:
-        supported = ", ".join(sorted(t.removeprefix("image/") for t in READABLE))
-        raise CliError(f"{path} is {media_type}, which cannot be used; supported: {supported}")
     try:
-        return Image(path.read_bytes(), media_type)
+        data = path.read_bytes()
     except OSError as error:
         raise CliError(f"cannot read {path}: {error.strerror}") from error
+    try:
+        return shrink(Image(data, media_type or "application/octet-stream"), STORED_MAX_PIXELS)
+    except UnusablePhoto as error:
+        raise CliError(f"{path} {error}") from None
+
+
+def _dress_codes(names: list[str]) -> frozenset[DressCode]:
+    return frozenset(DressCode[name.upper()] for name in names)
 
 
 def _wash_cycle(wears: int | None, days: int | None) -> WashCycle | None:
@@ -238,6 +300,19 @@ def _wash_cycle(wears: int | None, days: int | None) -> WashCycle | None:
     if wears is None or days is None:
         raise CliError("--wash-wears and --wash-days go together")
     return WashCycle(wears, days)
+
+
+def _edited_wash(current: WashCycle | None, args: argparse.Namespace) -> WashCycle | None:
+    """The wash cycle after `edit`: gone with --no-wash, else the current one with what the
+    options change. An item without one needs both options to get one."""
+    if args.no_wash:
+        if args.wash_wears is not None or args.wash_days is not None:
+            raise CliError("--no-wash cannot go with --wash-wears or --wash-days")
+        return None
+    if current is None:
+        return _wash_cycle(args.wash_wears, args.wash_days)
+    wears = current.wears if args.wash_wears is None else args.wash_wears
+    return WashCycle(wears, current.days if args.wash_days is None else args.wash_days)
 
 
 def _show(app: App, day: DailySuggestion) -> str:
@@ -273,19 +348,27 @@ def _parser() -> argparse.ArgumentParser:
     command("reroll", _reroll, "offer three new outfits for the day", dated)
     choose = command("choose", _choose, "pick one of the three outfits", dated)
     choose.add_argument("number", type=int, choices=range(1, OUTFITS_PER_ROUND + 1))
+    undo = command("undo", _undo, "undo the day's choice or its last re-roll", dated)
+    undo.add_argument(
+        "what",
+        choices=["choice", "reroll"],
+        help="choice: forget what was worn, chosen or recorded with `wore`; "
+        "reroll: bring back the outfits shown before the last re-roll",
+    )
     wore = command("wore", _wore, "record an outfit that was not suggested", dated)
-    wore.add_argument("items", nargs="+", metavar="ITEM", help="an item id or its prefix")
+    wore.add_argument("items", nargs="+", metavar="ITEM", help=ITEM_HELP)
     command("weather", _weather, "show the day's forecast", dated)
-    command("items", _items, "list the active items")
+    items = command("items", _items, "list the active items")
+    items.add_argument("--retired", action="store_true", help="list the retired items instead")
     add = command("add", _add, "add an item with its photo and print its id")
     add.add_argument("name", type=_text)
-    add.add_argument("--category", required=True, choices=[each.value for each in Category])
+    add.add_argument("--category", required=True, choices=CATEGORIES)
     add.add_argument("--warmth", required=True, type=int, help="1 (very light) to 5 (very warm)")
     add.add_argument(
         "--dress-code",
         required=True,
         action="append",
-        choices=[code.name.lower() for code in DressCode],
+        choices=DRESS_CODES,
         help="repeat for each dress code the item suits",
     )
     add.add_argument("--photo", required=True, type=Path, help="an image file of the item")
@@ -296,10 +379,34 @@ def _parser() -> argparse.ArgumentParser:
     add.add_argument("--waterproof", action="store_true")
     add.add_argument("--wash-wears", type=int, metavar="N", help="wears before it is washed")
     add.add_argument("--wash-days", type=int, metavar="D", help="days the wash takes")
+    edit = command("edit", _edit, "change an item; what no option names stays as it is")
+    edit.add_argument("item", metavar="ITEM", help=ITEM_HELP)
+    edit.add_argument("--name", type=_text)
+    edit.add_argument("--category", choices=CATEGORIES)
+    edit.add_argument("--warmth", type=int, help="1 (very light) to 5 (very warm)")
+    edit.add_argument(
+        "--dress-code",
+        action="append",
+        choices=DRESS_CODES,
+        help="repeat for each dress code the item suits; replaces them all",
+    )
+    edit.add_argument("--photo", type=Path, help="a new image file of the item")
+    colors = edit.add_mutually_exclusive_group()
+    colors.add_argument(
+        "--color", action="append", type=_text, help="repeat for each colour; replaces them all"
+    )
+    colors.add_argument("--no-colors", action="store_true", help="remove every colour")
+    edit.add_argument("--description", type=_text)
+    edit.add_argument("--waterproof", action=argparse.BooleanOptionalAction)
+    edit.add_argument("--wash-wears", type=int, metavar="N", help="wears before it is washed")
+    edit.add_argument("--wash-days", type=int, metavar="D", help="days the wash takes")
+    edit.add_argument("--no-wash", action="store_true", help="the item never goes to the wash")
     retire = command("retire", _retire, "retire an item; past days keep it")
-    retire.add_argument("item", metavar="ITEM", help="an item id or its prefix")
+    retire.add_argument("item", metavar="ITEM", help=ITEM_HELP)
+    unretire = command("unretire", _unretire, "bring a retired item back into the wardrobe")
+    unretire.add_argument("item", metavar="ITEM", help="the retired item's name, id or id prefix")
     wash = command("wash", _wash, "wash an item by hand", dated)
-    wash.add_argument("item", metavar="ITEM", help="an item id or its prefix")
+    wash.add_argument("item", metavar="ITEM", help=ITEM_HELP)
     command(
         "render", _render, "start rendering the day's outfit images, curating it if needed", dated
     )

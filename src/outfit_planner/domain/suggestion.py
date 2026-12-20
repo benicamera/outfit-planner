@@ -12,6 +12,7 @@ from outfit_planner.domain.errors import (
     InvalidChoice,
     InvalidOutfit,
     NotEnoughOutfits,
+    NothingToUndo,
 )
 from outfit_planner.domain.outfit import Outfit
 from outfit_planner.domain.wardrobe import ItemId
@@ -24,13 +25,20 @@ Round = tuple[Outfit, Outfit, Outfit]
 
 @dataclass(frozen=True)
 class DailySuggestion:
-    """The one record of a day: every round offered, its context, and what was worn."""
+    """The one record of a day: every round offered, its context, and what was worn.
+
+    `rounds` are the rounds that stand, oldest first; the last is the one the user sees.
+    `withdrawn` holds the rounds a re-roll offered and an undo took back. They no longer
+    show, but they were offered: a re-roll never offers them again and they count as
+    rejected.
+    """
 
     day: date
     rounds: tuple[Round, ...]
     weather: DailyWeather | None
     appointments: tuple[Appointment, ...] | None
     worn: Outfit | None = None
+    withdrawn: tuple[Round, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.rounds:
@@ -57,13 +65,30 @@ class DailySuggestion:
     def wear(self, outfit: Outfit) -> DailySuggestion:
         return dataclasses.replace(self, worn=outfit)
 
+    def undo_choice(self) -> DailySuggestion:
+        """Forgets what was worn, chosen or recorded, so the day is unsettled again."""
+        if self.worn is None:
+            raise NothingToUndo(f"nothing is worn on {self.day}")
+        return dataclasses.replace(self, worn=None)
+
+    def undo_reroll(self) -> DailySuggestion:
+        """Brings back the round before the current one. The current round is withdrawn, not
+        dropped, so it stays offered and a re-roll draws past it."""
+        if self.worn is not None:
+            raise AlreadyWorn(f"{self.day} is settled")
+        if len(self.rounds) == 1:
+            raise NothingToUndo(f"{self.day} has no re-roll to undo")
+        return dataclasses.replace(
+            self, rounds=self.rounds[:-1], withdrawn=(*self.withdrawn, self.current_round)
+        )
+
     @property
     def current_round(self) -> Round:
         return self.rounds[-1]
 
     @property
     def offered(self) -> frozenset[Outfit]:
-        return frozenset(outfit for round_ in self.rounds for outfit in round_)
+        return frozenset(outfit for round_ in (*self.rounds, *self.withdrawn) for outfit in round_)
 
     @property
     def chosen_index(self) -> int | None:
