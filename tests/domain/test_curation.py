@@ -1,3 +1,4 @@
+import dataclasses
 import random
 import time
 from collections import Counter
@@ -13,7 +14,7 @@ from outfit_planner.domain.curation import (
     infer_dress_code,
     required_dress_code,
 )
-from outfit_planner.domain.errors import InvalidSettings
+from outfit_planner.domain.errors import InvalidSettings, NotEnoughOutfits
 from outfit_planner.domain.outfit import Outfit
 from outfit_planner.domain.suggestion import DailySuggestion
 from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode, ItemId, WashCycle
@@ -290,6 +291,57 @@ def test_a_large_wardrobe_keeps_the_only_coat_warm_enough_for_a_cold_day() -> No
 
     assert candidates
     assert all("coat" in outfit for outfit in candidates)
+
+
+def rounds_until_none_is_new(items: list[ClothingItem]) -> list[list[tuple[ItemId, ...]]]:
+    """Each round of the day, from the first until a re-roll finds nothing new."""
+    curator = RuleBasedCurator()
+    ctx = context(items)
+    day = DailySuggestion.start(ctx, curator.candidates(ctx))
+    while True:
+        ctx = dataclasses.replace(context(items), offered=day.offered)
+        try:
+            day = day.reroll(ctx, curator.candidates(ctx))
+        except NotEnoughOutfits:
+            return [[outfit.item_ids for outfit in round_] for round_ in day.rounds]
+
+
+def test_a_wardrobe_of_one_outfit_offers_it() -> None:
+    items = [
+        item("tee", Category.TOP),
+        item("jeans", Category.BOTTOM),
+        item("sneakers", Category.SHOES),
+    ]
+
+    assert rounds_until_none_is_new(items) == [[A]]
+
+
+def test_re_rolls_offer_every_outfit_of_a_small_wardrobe_once() -> None:
+    items = [
+        *many(Category.TOP, 5),
+        item("jeans", Category.BOTTOM),
+        item("sneakers", Category.SHOES),
+    ]
+
+    rounds = rounds_until_none_is_new(items)
+
+    assert [len(round_) for round_ in rounds] == [3, 2]
+    assert sorted(outfit for round_ in rounds for outfit in round_) == [
+        ids(f"top-{n:02}", "jeans", "sneakers") for n in range(5)
+    ]
+
+
+def test_re_rolls_offer_three_while_a_large_group_still_has_three_new_outfits() -> None:
+    items = [
+        *many(Category.TOP, 9),
+        item("jeans", Category.BOTTOM),
+        item("sneakers", Category.SHOES),
+    ]
+
+    rounds = rounds_until_none_is_new(items)
+
+    assert [len(round_) for round_ in rounds] == [3, 3, 3]
+    assert len({outfit for round_ in rounds for outfit in round_}) == 9
 
 
 def test_a_wardrobe_of_250_items_is_curated_within_a_second() -> None:

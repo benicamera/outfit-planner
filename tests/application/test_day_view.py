@@ -3,7 +3,7 @@ from datetime import date, timedelta
 import pytest
 
 from outfit_planner.application.curate_day import CurateDay
-from outfit_planner.application.day_view import DayView, GetDayView, ImageState
+from outfit_planner.application.day_view import DayView, GetDaySupply, GetDayView, ImageState
 from outfit_planner.application.ports import Image
 from outfit_planner.application.render_day_images import (
     CollectImages,
@@ -64,9 +64,10 @@ class World:
         )(DAY)
 
     def view(self, day: date = DAY) -> DayView:
-        return GetDayView(self.plan, self.suggestions, self.wardrobe, self.images, self.renders)(
-            day
-        )
+        supply = GetDaySupply(self.wardrobe, self.suggestions)
+        return GetDayView(
+            self.plan, supply, self.suggestions, self.wardrobe, self.images, self.renders
+        )(day)
 
     def start_renders(self) -> None:
         RenderDayImages(
@@ -142,6 +143,17 @@ def test_a_chosen_outfit_is_worn_and_ends_the_rerolls() -> None:
 
     assert [outfit.worn for outfit in view.outfits] == [False, True, False]
     assert (view.can_reroll, view.worn_elsewhere) == (False, None)
+
+
+def test_a_day_with_no_new_outfit_left_ends_the_rerolls() -> None:
+    world = World()
+    for name in ("sweater", "shorts", "boots", "coat"):
+        [kept] = world.wardrobe.get_many([ItemId(name)])
+        world.wardrobe.save(kept.retire())
+
+    view = world.view()
+
+    assert (view.supply.outfits, view.supply.new, view.can_reroll) == (2, 0, False)
 
 
 def test_an_outfit_worn_from_outside_the_round_is_shown_apart() -> None:
