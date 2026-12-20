@@ -1,3 +1,4 @@
+import json
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -110,6 +111,30 @@ def test_a_day_with_rerolls_and_another_worn_outfit_reads_back_equal(tmp_path: P
     JsonSuggestions(tmp_path / "days").save(day)
 
     assert JsonSuggestions(tmp_path / "days").get(DAY) == day
+
+
+def test_a_day_with_an_undone_reroll_reads_back_equal(tmp_path: Path) -> None:
+    ctx = context(weather=RAINY, appointments=[MEETING, DINNER])
+    rerolled = a_day().reroll(ctx, RuleBasedCurator().candidates(ctx))
+    JsonSuggestions(tmp_path).save(rerolled.undo_reroll())
+
+    read = JsonSuggestions(tmp_path).get(DAY)
+
+    assert read == rerolled.undo_reroll()
+    assert read is not None and read.offered == rerolled.offered
+
+
+def test_a_day_file_written_before_undo_existed_reads_with_nothing_withdrawn(
+    tmp_path: Path,
+) -> None:
+    day = a_day()
+    JsonSuggestions(tmp_path).save(day)
+    path = tmp_path / f"{DAY}.json"
+    stored = json.loads(path.read_text())
+    del stored["withdrawn"]
+    path.write_text(json.dumps(stored))
+
+    assert JsonSuggestions(tmp_path).get(DAY) == day
 
 
 @pytest.mark.parametrize(
