@@ -64,6 +64,9 @@ class JsonWardrobe:
     def active_items(self) -> list[ClothingItem]:
         return [item for item in self._load().values() if not item.retired]
 
+    def retired_items(self) -> list[ClothingItem]:
+        return [item for item in self._load().values() if item.retired]
+
     def get_many(self, ids: Collection[ItemId]) -> list[ClothingItem]:
         items = self._load()
         missing = [item_id for item_id in ids if item_id not in items]

@@ -117,7 +117,7 @@ All domain objects are immutable values; changes return a new object.
 | Field | Meaning |
 | --- | --- |
 | id | stable identifier |
-| revision | increases on every edit, a new photo included; part of the outfit key |
+| revision | increases on every edit that changes the item, a new photo included; part of the outfit key |
 | name, description | free text, used by curators and image prompts |
 | category | top, bottom, one-piece, outerwear, shoes or accessory |
 | colors | list of colour names |
@@ -184,7 +184,7 @@ Ports are `typing.Protocol`s in `application/ports.py`:
 
 | Port | Responsibility |
 | --- | --- |
-| WardrobeRepository | list active items, load items by id (retired included), save an item |
+| WardrobeRepository | list active items, list retired items, load items by id (retired included), save an item |
 | SuggestionRepository | load a day, load every day before a date, save a day (one record per day) |
 | WeatherProvider | the forecast for a day; fails with "source unavailable" |
 | AppointmentSource | the appointments on a day; fails with "source unavailable" |
@@ -209,7 +209,7 @@ Use cases, one class each, with their dependencies passed in at construction:
 | CollectImages | nothing → how many images were stored, failed or still render | Checks each render under way once. A finished image is stored and its job removed; one that ended without an image (moderated, expired, refused), or is still not done after the render timeout (`render_timeout_min`, 30 minutes by default), is recorded as failed, so the next `RenderDayImages` starts it again. A failure is forgotten after a day, so the file stays small. Asks nothing when no render is under way. |
 | ChooseOutfit | date, index → the day | Loads, chooses, saves. |
 | RecordWornOutfit | date, item ids → the day | Loads the items, builds the outfit (retired items allowed: it records the past), wears it, saves. No image is rendered for it. |
-| AddItem / ReviseItem / RetireItem | item fields (and photo) → item | Adding needs a photo; revising may replace it. The photo is stored first, then the item with its reference, so a failure leaves at most an unused photo. |
+| AddItem / ReviseItem / RetireItem / UnretireItem | item fields (and photo) → item | Adding needs a photo; revising may replace it. The photo is stored first, then the item with its reference, so a failure leaves at most an unused photo. A revision that changes nothing keeps the item as it is, so its images are not drawn again. Unretiring brings a retired item back. |
 | SetUserPhoto | photo → its hash | Sets the photo of the user that outfit images show wearing each outfit. |
 | WashItem | item id, date → item | Washes the item by hand on that day. It is in the wash from that day for its cycle's days. An item without a wash cycle cannot be washed. |
 | GetOutfitImage | outfit key → image or nothing | For the UI to show an image or a placeholder. |
@@ -224,8 +224,8 @@ src/outfit_planner/
   application/       ports.py curate_day.py reroll_day.py render_day_images.py wear.py wardrobe.py day_view.py
   adapters/
     inbound/
-      cli/           the `outfit-planner` command: today, reroll, choose, wore, weather, items, add, retire, wash, me, render, collect, images, schedule (schedule.py prints the OS scheduler entries)
-      web/           the Flask app (app.py; `outfit-planner serve`): Today (wear, re-roll, earlier rounds, record another outfit), Wardrobe (filter, add with a photo upload, wash, retire), Settings (the settings file and the secrets; `settings_form.py` maps the form to the raw settings object that `parse_settings` validates, secrets are write-only), images and photos by key, and the image states for the page's polling; Jinja templates, static CSS and JS, the self-hosted Archivo font
+      cli/           the `outfit-planner` command: today, reroll, choose, wore, weather, items (`--retired` for the retired ones), add, edit, retire, unretire, wash, me, render, collect, images, schedule (schedule.py prints the OS scheduler entries)
+      web/           the Flask app (app.py; `outfit-planner serve`): Today (wear, re-roll, earlier rounds, record another outfit), Wardrobe (filter, add with a photo upload, edit with an optional new photo, wash, retire, and a Retired filter to restore retired items), Settings (the settings file and the secrets; `settings_form.py` maps the form to the raw settings object that `parse_settings` validates, secrets are write-only), images and photos by key, and the image states for the page's polling; Jinja templates, static CSS and JS, the self-hosted Archivo font
     outbound/
       persistence/   WardrobeRepository, SuggestionRepository, Renders as JSON files (wardrobe.json, days/YYYY-MM-DD.json, renders.json)
       weather/       Open-Meteo WeatherProvider; NoWeather when no location is set

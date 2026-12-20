@@ -585,6 +585,7 @@ def test_the_wardrobe_shows_every_item_with_its_photo(
         ("top", ["sweater", "tee"]),
         ("one-piece", ["dress"]),
         ("wash", []),
+        ("retired", []),
         ("nonsense", [name for name, *_ in WARDROBE]),
     ],
 )
@@ -671,6 +672,126 @@ def test_a_retired_item_leaves_the_wardrobe(
     assert _headings(page) == ["sneakers"]
 
 
+def _stored(data: Path, item: ClothingItem) -> ClothingItem:
+    [stored] = build_app(data).wardrobe.get_many([item.id])
+    return stored
+
+
+def test_the_edit_page_is_filled_in_with_the_item(
+    client: FlaskClient, items: dict[str, ClothingItem]
+) -> None:
+    coat = items["coat"]
+
+    page = _page(client, f"/wardrobe/{coat.id}/edit?type=outerwear")
+
+    assert "Edit coat" in text(page)
+    assert f'src="/photos/{coat.photo}"' in page
+    assert 'name="name" type="text" value="coat"' in page
+    assert '<option value="outerwear" selected>' in page
+    assert '<option value="4" selected>' in page
+    assert re.findall(r'value="(\w+)" checked', page) == ["casual"]
+    assert 'name="waterproof" checked' in page
+    assert 'name="type" value="outerwear"' in page
+
+
+def test_an_edited_item_keeps_its_photo_unless_a_new_one_is_chosen(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    tee = items["tee"]
+    form = _add_form(name="White tee", category="top", warmth="2", photo=None, type="top")
+
+    saved = _post(client, f"/wardrobe/{tee.id}/edit", form)
+    page = _page(client, saved.location)
+    edited = _stored(data, tee)
+    _post(client, f"/wardrobe/{tee.id}/edit", form | {"photo": (io.BytesIO(_png(14)), "t.png")})
+    rephotographed = _stored(data, tee)
+
+    assert (saved.status_code, saved.location) == (302, "/wardrobe?type=top")
+    assert "Saved White tee." in text(page)
+    assert sorted(_headings(page)) == ["White tee", "sweater"]
+    assert (edited.details.name, edited.details.warmth, edited.photo) == ("White tee", 2, tee.photo)
+    assert edited.details.colors == ("white", "blue")
+    assert edited.details.dress_codes == {DressCode.CASUAL, DressCode.SMART_CASUAL}
+    assert client.get(f"/photos/{rephotographed.photo}").data == _png(14)
+    assert rephotographed.details == edited.details
+
+
+def test_saving_the_edit_page_unchanged_changes_nothing(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    coat = items["coat"]
+    form: dict[str, object] = {
+        "name": "coat",
+        "category": "outerwear",
+        "warmth": "4",
+        "dress_code": "casual",
+        "waterproof": "on",
+    }
+
+    saved = _post(client, f"/wardrobe/{coat.id}/edit", form)
+
+    assert saved.status_code == 302
+    assert _stored(data, coat) == coat
+
+
+@pytest.mark.parametrize(
+    ("fields", "refusal"),
+    [
+        (
+            {"photo": (io.BytesIO(b"avif"), "shirt.avif", "image/avif")},
+            "The photo must be a BMP, JPEG, PNG, TIFF or WEBP image.",
+        ),
+        ({"dress_code": None}, "An item must suit at least one dress code."),
+        ({"warmth": "9"}, "Warmth must be 1 to 5, got 9."),
+        ({"name": "  "}, "An item needs a name."),
+    ],
+)
+def test_an_edit_that_cannot_be_saved_is_refused_on_the_form(
+    client: FlaskClient,
+    items: dict[str, ClothingItem],
+    data: Path,
+    fields: dict[str, object],
+    refusal: str,
+) -> None:
+    tee = items["tee"]
+
+    response = _post(client, f"/wardrobe/{tee.id}/edit", _add_form(photo=None) | fields)
+
+    page = response.get_data(as_text=True)
+    assert response.status_code == 400
+    assert refusal in text(page)
+    assert 'value="white, blue "' in page
+    assert _stored(data, tee) == tee
+
+
+def test_the_edit_page_of_an_unknown_item_is_not_found(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    assert client.get(f"/wardrobe/{'0' * 32}/edit").status_code == 404
+    assert client.get("/wardrobe/..%2Fwardrobe/edit").status_code == 404
+    assert _post(client, f"/wardrobe/{'0' * 32}/edit", _add_form()).status_code == 404
+
+
+def test_a_retired_item_is_listed_apart_and_can_be_restored(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    boots = items["boots"]
+    _post(client, f"/wardrobe/{boots.id}/retire")
+
+    retired = _page(client, "/wardrobe?type=retired")
+    restored = _post(client, f"/wardrobe/{boots.id}/restore", {"type": "retired"})
+    after = _page(client, restored.location)
+
+    assert _headings(retired) == ["boots"]
+    assert "7 items." in text(retired)
+    assert "Restore" in text(retired)
+    assert restored.location == "/wardrobe?type=retired"
+    assert "Restored boots. It can be suggested again." in text(after)
+    assert "Nothing is retired." in text(after)
+    assert _stored(data, boots) == boots
+    assert "8 items." in text(after)
+
+
 def test_a_washed_item_is_in_the_wash_for_its_days(client: FlaskClient, data: Path) -> None:
     client.post("/wardrobe/add", data=_add_form(wash_wears="3", wash_days="3"), headers=SAME_SITE)
     [shirt] = build_app(data).wardrobe.active_items()
@@ -695,7 +816,7 @@ def test_an_item_without_a_wash_cycle_is_not_washed(
     assert "In the wash until" not in text(page)
 
 
-@pytest.mark.parametrize("action", ["retire", "wash"])
+@pytest.mark.parametrize("action", ["retire", "restore", "wash"])
 def test_an_item_id_that_is_malformed_or_unknown_changes_nothing(
     client: FlaskClient, items: dict[str, ClothingItem], data: Path, action: str
 ) -> None:

@@ -1,4 +1,5 @@
-"""The wardrobe in a browser: filtering, adding, washing and retiring items."""
+"""The wardrobe in a browser: filtering, adding, editing, washing, retiring and restoring
+items."""
 
 from __future__ import annotations
 
@@ -130,3 +131,41 @@ def test_retiring_an_item_asks_first_and_then_removes_it(site: str, desktop: Pag
     assert accepted == [question]
     expect(desktop.get_by_text("8 items.", exact=True)).to_be_visible()
     expect(names(desktop)).to_have_text([name for name, *_ in WARDROBE[:-1]])
+
+
+def test_an_item_is_edited_and_its_photo_replaced(site: str, desktop: Page, tmp_path: Path) -> None:
+    photo = tmp_path / "tee.png"
+    photo.write_bytes(picture(14))
+    desktop.goto(f"{site}/wardrobe?type=top")
+    old_photo = card(desktop, "White tee").get_by_role("img").get_attribute("src")
+
+    card(desktop, "White tee").get_by_role("link", name="Edit").click()
+    expect(desktop.get_by_role("heading", name="Edit White tee")).to_be_visible()
+    expect(desktop.get_by_label("Wears before a wash")).to_have_value("2")
+    desktop.get_by_label("Name", exact=True).fill("Plain white tee")
+    desktop.get_by_label("Warmth", exact=True).select_option("2")
+    desktop.get_by_label("New photo", exact=True).set_input_files(photo)
+    desktop.get_by_role("button", name="Save changes").click()
+
+    expect(desktop.get_by_text("Saved Plain white tee.")).to_be_visible()
+    expect(desktop.get_by_role("link", name="Tops")).to_have_attribute("aria-current", "true")
+    tee = card(desktop, "Plain white tee")
+    expect(tee.get_by_text("Top. Warmth 2 of 5. Casual.")).to_be_visible()
+    assert tee.get_by_role("img").get_attribute("src") != old_photo
+
+
+def test_a_retired_item_is_restored_from_the_retired_view(site: str, desktop: Page) -> None:
+    desktop.goto(f"{site}/wardrobe")
+    answer(desktop, accept=True)
+    card(desktop, "Red scarf").get_by_role("button", name="Retire").click()
+    expect(desktop.get_by_text("8 items.", exact=True)).to_be_visible()
+
+    desktop.get_by_role("link", name="Retired").click()
+    expect(names(desktop)).to_have_text(["Red scarf"])
+    card(desktop, "Red scarf").get_by_role("button", name="Restore").click()
+
+    expect(desktop.get_by_text("Restored Red scarf. It can be suggested again.")).to_be_visible()
+    expect(desktop.get_by_text("Nothing is retired.", exact=False)).to_be_visible()
+    desktop.get_by_role("link", name="All").click()
+    expect(desktop.get_by_text("9 items.", exact=True)).to_be_visible()
+    expect(names(desktop)).to_have_text([name for name, *_ in WARDROBE])

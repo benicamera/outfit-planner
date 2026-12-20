@@ -85,6 +85,7 @@ def test_a_retired_item_is_kept_but_not_active(tmp_path: Path) -> None:
 
     fresh = JsonWardrobe(path)
     assert fresh.active_items() == [jeans]
+    assert fresh.retired_items() == [tee.retire()]
     assert fresh.get_many([tee.id, jeans.id]) == [tee.retire(), jeans]
 
 

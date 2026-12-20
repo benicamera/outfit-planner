@@ -85,15 +85,18 @@ class ClothingItem:
         return self.details.category
 
     def revise(self, details: ItemDetails, photo: PhotoRef | None = None) -> ClothingItem:
-        return dataclasses.replace(
-            self,
-            details=details,
-            photo=self.photo if photo is None else photo,
-            revision=self.revision + 1,
-        )
+        """A new revision, unless nothing changes: the revision is part of the key of every
+        image the item is in, so a new one draws those images again."""
+        photo = self.photo if photo is None else photo
+        if (details, photo) == (self.details, self.photo):
+            return self
+        return dataclasses.replace(self, details=details, photo=photo, revision=self.revision + 1)
 
     def retire(self) -> ClothingItem:
         return dataclasses.replace(self, retired=True)
+
+    def unretire(self) -> ClothingItem:
+        return dataclasses.replace(self, retired=False)
 
     def wash(self, day: date) -> ClothingItem:
         """Washes the item by hand on `day`. The revision stays, so its images stay valid.
