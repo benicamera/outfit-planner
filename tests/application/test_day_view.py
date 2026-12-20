@@ -61,6 +61,7 @@ class World:
             StaticWeather(weather(3, 9, rain=60)),
             StaticAppointments(),
             self.curator,
+            self.clock,
         )(DAY)
 
     def view(self, day: date = DAY) -> DayView:
@@ -158,7 +159,7 @@ def test_an_outfit_worn_from_outside_the_round_is_shown_apart() -> None:
 
 def test_earlier_rounds_are_listed_latest_first() -> None:
     world = World()
-    reroll = RerollDay(world.wardrobe, world.suggestions, world.curator)
+    reroll = RerollDay(world.wardrobe, world.suggestions, world.curator, world.clock)
     reroll(DAY)
     reroll(DAY)
 
@@ -181,7 +182,7 @@ def test_earlier_rounds_are_listed_latest_first() -> None:
 
 def test_an_earlier_outfit_worn_again_counts_as_worn_elsewhere() -> None:
     world = World()
-    RerollDay(world.wardrobe, world.suggestions, world.curator)(DAY)
+    RerollDay(world.wardrobe, world.suggestions, world.curator, world.clock)(DAY)
     RecordWornOutfit(world.suggestions, world.wardrobe)(DAY, [ItemId(i) for i in C])
 
     view = world.view()

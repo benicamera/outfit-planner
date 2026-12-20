@@ -5,12 +5,13 @@ import pytest
 from outfit_planner.application.curate_day import CurateDay
 from outfit_planner.application.reroll_day import RerollDay, UndoReroll
 from outfit_planner.domain.curation import RuleBasedCurator
-from outfit_planner.domain.errors import AlreadyWorn, DayNotFound, NothingToUndo
+from outfit_planner.domain.errors import AlreadyWorn, DayNotFound, NothingToUndo, PastDay
 from outfit_planner.domain.outfit import Outfit
 from outfit_planner.domain.suggestion import DailySuggestion
 from outfit_planner.domain.wardrobe import Category, ItemId, WashCycle
 from tests.builders import DAY, appointment, context, details, ids, wardrobe, weather
 from tests.fakes import (
+    FixedClock,
     InMemorySuggestions,
     InMemoryWardrobe,
     ScriptedCurator,
@@ -36,14 +37,20 @@ class World:
         self.weather = StaticWeather(weather(2, 8, rain=70))
         self.appointments = StaticAppointments([appointment("Board meeting")])
         self.curator = ScriptedCurator([A, B, C, D, E, F])
+        self.clock = FixedClock(DAY)
 
     def curate(self) -> CurateDay:
         return CurateDay(
-            self.wardrobe, self.suggestions, self.weather, self.appointments, self.curator
+            self.wardrobe,
+            self.suggestions,
+            self.weather,
+            self.appointments,
+            self.curator,
+            self.clock,
         )
 
     def reroll(self) -> RerollDay:
-        return RerollDay(self.wardrobe, self.suggestions, self.curator)
+        return RerollDay(self.wardrobe, self.suggestions, self.curator, self.clock)
 
 
 def test_curating_saves_the_day_with_its_context() -> None:
@@ -75,6 +82,39 @@ def test_unavailable_sources_leave_their_context_empty() -> None:
 
     assert (day.weather, day.appointments) == (None, None)
     assert len(day.current_round) == 3
+
+
+def test_a_past_day_keeps_its_outfits_and_one_without_any_gets_none() -> None:
+    world = World()
+    kept = world.curate()(DAY)
+    world.clock.day = DAY + timedelta(days=1)
+
+    shown = world.curate()(DAY)
+    with pytest.raises(PastDay):
+        world.curate()(DAY - timedelta(days=1))
+
+    assert shown == kept
+    assert world.suggestions.get(DAY - timedelta(days=1)) is None
+    assert (len(world.curator.seen), world.weather.calls) == (1, 1)
+
+
+def test_a_later_day_is_curated_ahead() -> None:
+    world = World()
+
+    tomorrow = world.curate()(DAY + timedelta(days=1))
+
+    assert world.suggestions.get(DAY + timedelta(days=1)) == tomorrow
+
+
+def test_reroll_is_refused_once_the_day_is_over() -> None:
+    world = World()
+    kept = world.curate()(DAY)
+    world.clock.day = DAY + timedelta(days=1)
+
+    with pytest.raises(PastDay):
+        world.reroll()(DAY)
+
+    assert world.suggestions.get(DAY) == kept
 
 
 def test_reroll_keeps_the_days_context_and_saves_a_new_round() -> None:
@@ -151,7 +191,12 @@ def test_what_was_worn_today_ranks_below_tomorrows_first_three() -> None:
     world.weather.weather = None
     world.appointments.appointments = []
     curate = CurateDay(
-        world.wardrobe, world.suggestions, world.weather, world.appointments, RuleBasedCurator()
+        world.wardrobe,
+        world.suggestions,
+        world.weather,
+        world.appointments,
+        RuleBasedCurator(),
+        world.clock,
     )
     today = curate(DAY)
     world.suggestions.save(today.choose(0))

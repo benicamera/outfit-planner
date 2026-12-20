@@ -147,8 +147,8 @@ def build_app(data_dir: Path) -> App:
         scene_from_appointments=settings.imaging.scene_from_appointments,
     )
     return App(
-        curate_day=CurateDay(wardrobe, suggestions, weather, calendar, curator),
-        reroll_day=RerollDay(wardrobe, suggestions, curator),
+        curate_day=CurateDay(wardrobe, suggestions, weather, calendar, curator, clock),
+        reroll_day=RerollDay(wardrobe, suggestions, curator, clock),
         undo_reroll=UndoReroll(suggestions),
         choose_outfit=ChooseOutfit(suggestions),
         undo_choice=UndoChoice(suggestions),

@@ -30,6 +30,10 @@ class NothingToUndo(DomainError):
     """The day holds no choice, or no re-roll, to undo."""
 
 
+class PastDay(DomainError):
+    """The day is over, so it gets no new outfits: neither its first round nor a re-roll."""
+
+
 class InvalidChoice(DomainError):
     pass
 

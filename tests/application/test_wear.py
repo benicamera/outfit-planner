@@ -7,6 +7,7 @@ from outfit_planner.domain.outfit import Outfit
 from outfit_planner.domain.wardrobe import ItemId
 from tests.builders import DAY, ids, wardrobe
 from tests.fakes import (
+    FixedClock,
     InMemorySuggestions,
     InMemoryWardrobe,
     ScriptedCurator,
@@ -23,7 +24,12 @@ C = ids("dress", "sneakers")
 def repos() -> tuple[InMemorySuggestions, InMemoryWardrobe]:
     suggestions, items = InMemorySuggestions(), InMemoryWardrobe(wardrobe())
     curate = CurateDay(
-        items, suggestions, StaticWeather(None), StaticAppointments(), ScriptedCurator([A, B, C])
+        items,
+        suggestions,
+        StaticWeather(None),
+        StaticAppointments(),
+        ScriptedCurator([A, B, C]),
+        FixedClock(DAY),
     )
     curate(DAY)
     return suggestions, items

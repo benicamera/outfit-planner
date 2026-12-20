@@ -58,6 +58,7 @@ class World:
             StaticWeather(None),
             StaticAppointments(list(appointments)),
             ScriptedCurator([A, B, C]),
+            self.clock,
         )(DAY)
 
     def _with_stored_photos(self, items: list[ClothingItem]) -> list[ClothingItem]:
