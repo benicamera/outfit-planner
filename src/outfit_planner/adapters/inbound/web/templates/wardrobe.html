@@ -26,12 +26,19 @@
 {% if entry.in_wash_until %}<p class="wash"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 10h17l-2 9.5h-13z"/><path d="M7 6.2c1.5-1.2 2.5 1.2 4 0s2.5 1.2 4 0 2-.8 2.5-.4"/></svg>In the wash until {{ entry.in_wash_until|short_date }}</p>{% endif %}
 </div>
 <div class="item-actions">
+{% if item.retired %}
+<form method="post" action="{{ url_for('restore', item_id=item.id) }}"><input type="hidden" name="type" value="{{ chosen.value }}"><button class="text-button">Restore</button></form>
+{% else %}
+<a class="text-button" href="{{ url_for('edit_item', item_id=item.id, type=chosen.value or None) }}">Edit</a>
 {% if item.details.wash %}<form method="post" action="{{ url_for('wash', item_id=item.id) }}"><input type="hidden" name="type" value="{{ chosen.value }}"><button class="text-button">Mark as washed</button></form>{% endif %}
 <form method="post" action="{{ url_for('retire', item_id=item.id) }}" data-confirm="Retire {{ item.details.name }}? It will not be suggested again."><input type="hidden" name="type" value="{{ chosen.value }}"><button class="text-button">Retire</button></form>
+{% endif %}
 </div>
 </article>
 {% endfor %}
 </div>
+{% elif chosen.retired %}
+<p class="lead">Nothing is retired. Items you retire are listed here, and you can restore them.</p>
 {% elif total %}
 <p class="lead">No items here.</p>
 {% else %}

@@ -48,7 +48,9 @@ from outfit_planner.application.wardrobe import (
     AddItem,
     GetWardrobeView,
     RetireItem,
+    ReviseItem,
     SetUserPhoto,
+    UnretireItem,
     WashItem,
 )
 from outfit_planner.application.wear import ChooseOutfit, RecordWornOutfit
@@ -89,7 +91,9 @@ class App:
     choose_outfit: ChooseOutfit
     record_worn_outfit: RecordWornOutfit
     add_item: AddItem
+    revise_item: ReviseItem
     retire_item: RetireItem
+    unretire_item: UnretireItem
     wash_item: WashItem
     set_user_photo: SetUserPhoto
     plan_day_renders: PlanDayRenders
@@ -144,7 +148,9 @@ def build_app(data_dir: Path) -> App:
         choose_outfit=ChooseOutfit(suggestions),
         record_worn_outfit=RecordWornOutfit(suggestions, wardrobe),
         add_item=AddItem(wardrobe, photos),
+        revise_item=ReviseItem(wardrobe, photos),
         retire_item=RetireItem(wardrobe),
+        unretire_item=UnretireItem(wardrobe),
         wash_item=WashItem(wardrobe),
         set_user_photo=SetUserPhoto(user_photo),
         plan_day_renders=plan,
