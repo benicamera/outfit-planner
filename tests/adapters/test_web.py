@@ -1,3 +1,4 @@
+import html
 import io
 import json
 import re
@@ -108,6 +109,12 @@ def _worn(data: Path) -> list[str] | None:
     if day is None or day.worn is None:
         return None
     return sorted(item.details.name for item in app.wardrobe.get_many(day.worn.item_ids))
+
+
+def _undo(page: str) -> str:
+    """Where the Undo button of the page's notice sends its form."""
+    [action] = re.findall(r'<form method="post" action="([^"]+)"><button[^>]*>Undo</button>', page)
+    return html.unescape(action)
 
 
 def _outfits(data: Path) -> list[list[str]]:
@@ -314,6 +321,70 @@ def test_wearing_an_outfit_marks_it_worn_today(
     assert "New outfits are available until you wear one." in page
 
 
+def test_wearing_an_outfit_is_undone_from_its_notice(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    _page(client)
+    worn = _page(client, _post(client, "/wear/2").location)
+
+    response = _post(client, _undo(worn))
+    page = text(_page(client, response.location))
+
+    assert "You are wearing outfit 2 today. Undo" in text(worn)
+    assert response.location == "/?outfit=2#outfit-2"
+    assert _worn(data) is None
+    assert "Nothing is marked as worn today." in page
+    assert page.count("Wear this") == 3
+    assert "Undo" not in page
+
+
+def test_new_outfits_are_undone_from_their_notice_and_not_offered_again(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    _page(client)
+    before = _outfits(data)
+    rerolled_page = _page(client, _post(client, "/reroll").location)
+    rerolled = _outfits(data)
+
+    response = _post(client, _undo(rerolled_page))
+    page = text(_page(client, response.location))
+    undone = _outfits(data)
+    _post(client, "/reroll")
+
+    assert "Here are three new outfits. Undo" in text(rerolled_page)
+    assert response.location == "/"
+    assert "The outfits from before are back." in page
+    assert "Show earlier outfits" not in page
+    assert undone == before
+    offered = {tuple(each) for each in [*before, *rerolled]}
+    assert not {tuple(each) for each in _outfits(data)} & offered
+
+
+def test_an_outfit_recorded_as_worn_is_undone_from_its_notice(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    chosen = [items[name].id for name in ("dress", "boots", "coat")]
+    recorded = _page(client, _post(client, "/wore", {"item": chosen}).location)
+
+    _post(client, _undo(recorded))
+
+    assert "Saved what you wore today. Undo" in text(recorded)
+    assert _worn(data) is None
+
+
+@pytest.mark.parametrize("url", ["/undo/choice", "/undo/reroll"])
+def test_an_undo_with_nothing_to_undo_says_so(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path, url: str
+) -> None:
+    _page(client)
+    before = _outfits(data)
+
+    response = _post(client, url)
+
+    assert "There is nothing to undo." in text(_page(client, response.location))
+    assert (_outfits(data), _worn(data)) == (before, None)
+
+
 def test_new_outfits_replace_the_three_shown(
     client: FlaskClient, items: dict[str, ClothingItem], data: Path
 ) -> None:
@@ -340,7 +411,7 @@ def test_new_outfits_are_refused_once_one_is_worn(
     response = _post(client, "/reroll")
     page = text(_page(client, response.location))
 
-    assert "You have worn an outfit today, so there are no new ones to show." in page
+    assert "You have worn an outfit today, so today's outfits stay as they are." in page
     assert _outfits(data) == worn
 
 
@@ -396,7 +467,7 @@ def test_an_earlier_outfit_can_still_be_worn(
     assert _worn(data) == sorted(first)
 
 
-@pytest.mark.parametrize("url", ["/wear/1", "/reroll", "/wore"])
+@pytest.mark.parametrize("url", ["/wear/1", "/reroll", "/wore", "/undo/choice", "/undo/reroll"])
 @pytest.mark.parametrize(
     "headers",
     [{}, {"Origin": "http://attacker.example"}, {"Referer": "http://attacker.example/x"}],
@@ -646,6 +717,24 @@ def test_a_retired_item_leaves_the_wardrobe(
     assert response.location == "/wardrobe?type=shoes"
     assert "Retired boots. Past days still show it." in text(page)
     assert _headings(page) == ["sneakers"]
+
+
+def test_retiring_an_item_is_undone_from_its_notice(
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path
+) -> None:
+    boots = items["boots"]
+    retired = _page(
+        client, _post(client, f"/wardrobe/{boots.id}/retire", {"type": "shoes"}).location
+    )
+
+    response = _post(client, _undo(retired))
+    page = _page(client, response.location)
+
+    assert "Retired boots. Past days still show it. Undo" in text(retired)
+    assert response.location == "/wardrobe?type=shoes"
+    assert "Restored boots. It can be suggested again." in text(page)
+    assert _headings(page) == ["boots", "sneakers"]
+    assert _stored(data, boots) == boots
 
 
 def _stored(data: Path, item: ClothingItem) -> ClothingItem:

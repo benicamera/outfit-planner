@@ -43,7 +43,7 @@ from outfit_planner.application.render_day_images import (
     PlanDayRenders,
     RenderDayImages,
 )
-from outfit_planner.application.reroll_day import RerollDay
+from outfit_planner.application.reroll_day import RerollDay, UndoReroll
 from outfit_planner.application.wardrobe import (
     AddItem,
     GetWardrobeView,
@@ -53,7 +53,7 @@ from outfit_planner.application.wardrobe import (
     UnretireItem,
     WashItem,
 )
-from outfit_planner.application.wear import ChooseOutfit, RecordWornOutfit
+from outfit_planner.application.wear import ChooseOutfit, RecordWornOutfit, UndoChoice
 from outfit_planner.config import Location, Settings, load_settings
 from outfit_planner.domain.curation import RuleBasedCurator
 from outfit_planner.domain.errors import InvalidSettings
@@ -88,7 +88,9 @@ class App:
 
     curate_day: CurateDay
     reroll_day: RerollDay
+    undo_reroll: UndoReroll
     choose_outfit: ChooseOutfit
+    undo_choice: UndoChoice
     record_worn_outfit: RecordWornOutfit
     add_item: AddItem
     revise_item: ReviseItem
@@ -145,7 +147,9 @@ def build_app(data_dir: Path) -> App:
     return App(
         curate_day=CurateDay(wardrobe, suggestions, weather, calendar, curator),
         reroll_day=RerollDay(wardrobe, suggestions, curator),
+        undo_reroll=UndoReroll(suggestions),
         choose_outfit=ChooseOutfit(suggestions),
+        undo_choice=UndoChoice(suggestions),
         record_worn_outfit=RecordWornOutfit(suggestions, wardrobe),
         add_item=AddItem(wardrobe, photos),
         revise_item=ReviseItem(wardrobe, photos),

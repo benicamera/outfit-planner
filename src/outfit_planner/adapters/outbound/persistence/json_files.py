@@ -210,12 +210,13 @@ def _decode_wash(raw: object) -> WashCycle:
 def _encode_day(day: DailySuggestion) -> dict[str, object]:
     weather, appointments = day.weather, day.appointments
     return {
-        "rounds": [[list(outfit.item_ids) for outfit in round_] for round_ in day.rounds],
+        "rounds": _encode_rounds(day.rounds),
         "weather": None if weather is None else _encode_weather(weather),
         "appointments": None
         if appointments is None
         else [_encode_appointment(each) for each in appointments],
         "worn": None if day.worn is None else list(day.worn.item_ids),
+        "withdrawn": _encode_rounds(day.withdrawn),
     }
 
 
@@ -223,14 +224,23 @@ def _decode_day(day: date, raw: object) -> DailySuggestion:
     fields = _object(raw)
     return DailySuggestion(
         day=day,
-        rounds=tuple(_decode_round(each) for each in _list(fields["rounds"])),
+        rounds=_decode_rounds(fields["rounds"]),
         weather=_optional(fields["weather"], _decode_weather),
         appointments=_optional(
             fields["appointments"],
             lambda value: tuple(_decode_appointment(each) for each in _list(value)),
         ),
         worn=_optional(fields["worn"], _decode_outfit),
+        withdrawn=_decode_rounds(fields.get("withdrawn", [])),
     )
+
+
+def _encode_rounds(rounds: tuple[Round, ...]) -> list[list[list[ItemId]]]:
+    return [[list(outfit.item_ids) for outfit in round_] for round_ in rounds]
+
+
+def _decode_rounds(raw: object) -> tuple[Round, ...]:
+    return tuple(_decode_round(each) for each in _list(raw))
 
 
 def _decode_round(raw: object) -> Round:

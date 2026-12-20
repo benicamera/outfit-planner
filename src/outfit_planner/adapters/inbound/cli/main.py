@@ -85,6 +85,11 @@ def _choose(app: App, args: argparse.Namespace) -> str:
     return _show(app, app.choose_outfit(_day(app, args.date), args.number - 1))
 
 
+def _undo(app: App, args: argparse.Namespace) -> str:
+    undo = app.undo_choice if args.what == "choice" else app.undo_reroll
+    return _show(app, undo(_day(app, args.date)))
+
+
 def _wore(app: App, args: argparse.Namespace) -> str:
     item_ids = [_resolve(app.wardrobe, ref) for ref in args.items]
     return _show(app, app.record_worn_outfit(_day(app, args.date), item_ids))
@@ -142,7 +147,8 @@ def _edit(app: App, args: argparse.Namespace) -> str:
 
 
 def _retire(app: App, args: argparse.Namespace) -> str:
-    return f"retired {app.retire_item(_resolve(app.wardrobe, args.item)).details.name}"
+    retired = app.retire_item(_resolve(app.wardrobe, args.item))
+    return f"retired {retired.details.name}; `unretire` brings it back"
 
 
 def _unretire(app: App, args: argparse.Namespace) -> str:
@@ -333,6 +339,13 @@ def _parser() -> argparse.ArgumentParser:
     command("reroll", _reroll, "offer three new outfits for the day", dated)
     choose = command("choose", _choose, "pick one of the three outfits", dated)
     choose.add_argument("number", type=int, choices=range(1, OUTFITS_PER_ROUND + 1))
+    undo = command("undo", _undo, "undo the day's choice or its last re-roll", dated)
+    undo.add_argument(
+        "what",
+        choices=["choice", "reroll"],
+        help="choice: forget what was worn, chosen or recorded with `wore`; "
+        "reroll: bring back the outfits shown before the last re-roll",
+    )
     wore = command("wore", _wore, "record an outfit that was not suggested", dated)
     wore.add_argument("items", nargs="+", metavar="ITEM", help=ITEM_HELP)
     command("weather", _weather, "show the day's forecast", dated)
