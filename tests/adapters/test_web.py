@@ -27,6 +27,7 @@ from outfit_planner.adapters.outbound.storage import files
 from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.ports import Image
 from outfit_planner.bootstrap import build_app
+from outfit_planner.config import Settings, save_settings
 from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode, ItemDetails
 from tests.adapters.fake_bfl import API_KEY, FakeBfl, running
 from tests.builders import oversized_png
@@ -70,8 +71,12 @@ def text(html: str) -> str:
 
 @pytest.fixture
 def data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A data folder that has been set up: it has settings, the defaults."""
     monkeypatch.delenv("BFL_API_KEY", raising=False)
-    return tmp_path / "data"
+    folder = tmp_path / "data"
+    folder.mkdir()
+    save_settings(folder / "settings.json", Settings())
+    return folder
 
 
 def _add(data: Path, *names: str) -> dict[str, ClothingItem]:
@@ -1034,5 +1039,5 @@ def test_serve_answers_on_this_machine_and_leaves_the_folder_unlocked(data: Path
         server.terminate()
         server.wait(timeout=10)
 
-    assert "Not enough clothes yet" in text(page)
+    assert "Add your clothes" in text(page)
     assert (items.returncode, items.stdout) == (0, "no items\n")

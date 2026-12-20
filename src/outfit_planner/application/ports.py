@@ -71,6 +71,27 @@ class WeatherProvider(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class Place:
+    """A place a search found: its name, the region and country it is in (either may be
+    empty), and where it is."""
+
+    name: str
+    region: str
+    country: str
+    latitude: float
+    longitude: float
+    timezone: str
+    """An IANA name such as Europe/Berlin."""
+
+
+class PlaceFinder(Protocol):
+    def find(self, name: str) -> list[Place]:
+        """The places called `name`, best match first; empty when there is none. Raises
+        `SourceUnavailable`."""
+        ...
+
+
 class AppointmentSource(Protocol):
     def appointments_on(self, day: date) -> list[Appointment]:
         """Raises `SourceUnavailable`."""
