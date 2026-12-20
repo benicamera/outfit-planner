@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% from "place_search.html" import place_search %}
+{% block title %}Getting started{% endblock %}
+{% block main %}
+<div class="page">
+<ol class="steps" aria-label="Getting started">
+{% for each in steps %}<li{% if each == step %} aria-current="step"{% elif each in done %} class="done"{% endif %}>{{ each.value }}</li>
+{% endfor %}
+</ol>
+{% if step == Step.PLACE %}
+<h1>Where are you?</h1>
+<p class="lead">The weather is forecast for your city, and its time zone decides which day is today.</p>
+{{ place_search(url_for('setup'), url_for('setup_place'), city, places, error) }}
+<form method="post" action="{{ url_for('skip_place') }}"><button class="text-button">Skip, curate without the weather</button></form>
+<p class="note">You can set your place later in Settings, by its name or its coordinates.</p>
+{% elif step == Step.PICTURES %}
+<h1>Pictures of your outfits</h1>
+<p class="lead">The app can draw each outfit it offers you with FLUX.2 [pro] from Black Forest Labs (BFL). It is optional: without it, each outfit shows the photos of its items.</p>
+{% if key.name == 'NOT_SET' %}
+<p>Drawing needs an API key: <a href="https://dashboard.bfl.ai/get-started" target="_blank" rel="noopener noreferrer">get one from BFL</a>, then paste it here.</p>
+<p class="note">BFL charges for each picture by its size and the photos sent with it: at the default size about 8 to 11 credits (US$0.08 to 0.11) a picture, so three new outfits a day come to about US$7 to 10 a month. An outfit offered again keeps its picture. <a href="https://bfl.ai/pricing" target="_blank" rel="noopener noreferrer">BFL's prices</a></p>
+<form class="form" method="post" action="{{ url_for('save_key') }}" autocomplete="off">
+<div class="field">
+<label for="bfl_api_key">BFL API key</label>
+<input id="bfl_api_key" name="bfl_api_key" type="password" autocomplete="off" required aria-describedby="bfl_api_key-hint">
+<small id="bfl_api_key-hint">It is saved in your data folder, readable by you only, and never shown again. Settings can change it.</small>
+</div>
+<div class="actions">
+<button class="button">Save the key</button>
+<a href="{{ url_for('setup') }}">Skip for now</a>
+</div>
+</form>
+{% else %}
+<p>Your BFL API key is {{ key.value }}.</p>
+<div class="actions"><a class="button" href="{{ url_for('setup') }}">Continue</a></div>
+{% endif %}
+{% else %}
+<h1>Add your clothes</h1>
+<p class="lead">Your outfits are put together from the clothes you add. Each outfit needs a top and a bottom, or a one-piece, and a pair of shoes, so add a few of each for three different outfits a day.</p>
+<p>Every item needs a photo. It shows the item in your wardrobe and guides the pictures of your outfits.</p>
+<div class="actions"><a class="button" href="{{ url_for('new_item') }}">Add your first item</a></div>
+{% endif %}
+</div>
+{% endblock %}

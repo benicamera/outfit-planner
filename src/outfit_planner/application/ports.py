@@ -32,6 +32,11 @@ class ApiKeyRefused(ImageGenerationFailed):
     """The image service refused the API key."""
 
 
+class ImageModerated(ImageGenerationFailed):
+    """The generator refused the outfit or its image as unsafe. Asking again gets the same
+    answer, so it is not tried again."""
+
+
 class PhotoUnavailable(Exception):
     """A stored photo is gone or cannot be read."""
 
@@ -66,6 +71,27 @@ class WeatherProvider(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class Place:
+    """A place a search found: its name, the region and country it is in (either may be
+    empty), and where it is."""
+
+    name: str
+    region: str
+    country: str
+    latitude: float
+    longitude: float
+    timezone: str
+    """An IANA name such as Europe/Berlin."""
+
+
+class PlaceFinder(Protocol):
+    def find(self, name: str) -> list[Place]:
+        """The places called `name`, best match first; empty when there is none. Raises
+        `SourceUnavailable`."""
+        ...
+
+
 class AppointmentSource(Protocol):
     def appointments_on(self, day: date) -> list[Appointment]:
         """Raises `SourceUnavailable`."""
@@ -82,6 +108,15 @@ RenderJob = NewType("RenderJob", str)
 """A started image render, as the generator names it. Opaque outside the generator."""
 
 
+@dataclass(frozen=True)
+class Submission:
+    """A render the generator accepted: its job, and what the generator bills for it in its
+    own credits (None when it does not say)."""
+
+    job: RenderJob
+    credits: float | None
+
+
 class OutfitImageGenerator(Protocol):
     """Renders an outfit in two steps, so nothing waits while the model works: `start`
     submits and returns at once, and `check` asks once whether the image is ready."""
@@ -91,7 +126,7 @@ class OutfitImageGenerator(Protocol):
         items: Sequence[tuple[ClothingItem, Image]],
         occasion: DressCode | None = None,
         person: Image | None = None,
-    ) -> RenderJob:
+    ) -> Submission:
         """Starts rendering the outfit from its items and their photos, worn by the person in
         `person` when there is a photo of them, in a scene that suits `occasion` (the dress
         code the day's appointments ask for; `None` when there are none). Raises
@@ -100,17 +135,19 @@ class OutfitImageGenerator(Protocol):
 
     def check(self, job: RenderJob) -> Image | None:
         """The image once it is ready, None while it is still being rendered. Raises
-        `ImageGenerationFailed` when the job ended without an image, so it must be started
-        again."""
+        `ImageModerated` when the job was refused as unsafe, and `ImageGenerationFailed` when
+        it ended without an image for another reason."""
         ...
 
 
 @dataclass(frozen=True)
 class Rendering:
-    """A render under way: the generator's job and when it was started."""
+    """A render under way: the generator's job, when it was started, and how many times the
+    outfit has been tried, this one included."""
 
     job: RenderJob
     started: datetime
+    attempts: int = 1
 
 
 class FailureReason(Enum):
@@ -124,15 +161,21 @@ class FailureReason(Enum):
     """The image generator ended it without an image."""
     TIMED_OUT = "timed_out"
     """It was still not done when the render timeout ran out."""
+    MODERATED = "moderated"
+    """The image generator refused it as unsafe, so it is never started again."""
+    OVER_BUDGET = "over_budget"
+    """It was not started because today's renders have spent the daily budget."""
 
 
 @dataclass(frozen=True)
 class RenderFailed:
-    """The last render of an outfit ended without an image: why, the details, and when."""
+    """The last render of an outfit ended without an image: why, the details, when, and how
+    many times the outfit has been tried (a render kept back by the budget is no try)."""
 
     reason: FailureReason
     detail: str
     at: datetime
+    attempts: int = 1
 
 
 RenderState = Rendering | RenderFailed
@@ -147,6 +190,25 @@ class Renders(Protocol):
     def put(self, key: OutfitKey, state: RenderState) -> None: ...
 
     def remove(self, key: OutfitKey) -> None: ...
+
+
+@dataclass(frozen=True)
+class Charge:
+    """What one started render cost: the user's date and the moment it started, the outfit's
+    image key, and the credits the generator billed (None when it did not say)."""
+
+    day: date
+    at: datetime
+    key: OutfitKey
+    credits: float | None
+
+
+class CostLedger(Protocol):
+    """Every render the image generator accepted, with its cost, kept for good."""
+
+    def charges_on(self, day: date) -> list[Charge]: ...
+
+    def add(self, charge: Charge) -> None: ...
 
 
 class ImageStore(Protocol):

@@ -787,6 +787,43 @@ def test_a_render_left_pending_by_an_older_version_times_out_and_starts_again(
     assert len(bfl.submitted) == 6
 
 
+def test_a_moderated_outfit_is_not_submitted_again(
+    cli: Cli, ids: dict[str, str], bfl: FakeBfl
+) -> None:
+    bfl.statuses = ["Content Moderated"]
+    cli("render", "--date", DAY)
+    collected = cli("collect")
+
+    again = [cli("render", "--date", DAY) for _ in range(10)]
+    images = cli("images", "--date", DAY)
+
+    assert collected.out.strip() == "0 image(s) stored, 3 failed, 0 still rendering"
+    assert all(each.out.startswith("started 0 image render(s)") for each in again)
+    stopped = "failed: BFL ended the task with Content Moderated; not tried again"
+    assert images.out.count(stopped) == 3
+    assert len(bfl.submitted) == 3
+
+
+def test_new_outfits_past_the_daily_budget_are_not_drawn_and_costs_are_kept(
+    cli: Cli, ids: dict[str, str], bfl: FakeBfl, tmp_path: Path
+) -> None:
+    data = tmp_path / "data"
+    imaging = {"endpoint": bfl.base_url, "daily_budget_credits": 20}
+    (data / "settings.json").write_text(json.dumps({"imaging": imaging}))
+    bfl.submit_extra = {"cost": 9}
+
+    first = cli("render", "--date", DAY)
+    cli("reroll", "--date", DAY)
+    rerolled = cli("render", "--date", DAY)
+
+    assert first.out.startswith(f"started 3 image render(s) for {DAY}")
+    assert rerolled.code == 1
+    assert "error: no image render started: today's budget of 20 credits is spent" in rerolled.err
+    charges = json.loads((data / "costs.json").read_text())
+    assert [charge["credits"] for charge in charges] == [9.0] * 3
+    assert len(bfl.submitted) == 3
+
+
 def test_the_api_key_file_in_the_data_folder_is_read(
     cli: Cli, ids: dict[str, str], bfl: FakeBfl, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -15,6 +15,7 @@ import hashlib
 import http.client
 import json
 import logging
+import math
 import string
 import urllib.error
 import urllib.parse
@@ -28,7 +29,9 @@ from outfit_planner.application.ports import (
     ApiKeyRefused,
     Image,
     ImageGenerationFailed,
+    ImageModerated,
     RenderJob,
+    Submission,
 )
 from outfit_planner.domain.errors import InvalidSettings
 from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode
@@ -63,6 +66,9 @@ FAILED = frozenset(
 """Statuses that end a task without an image: the API's `StatusResponse` schema, plus
 `Failed`, which BFL's own polling examples check for. Any status in neither set is polled
 again until the deadline, so a new intermediate status does not fail a running render."""
+MODERATED = frozenset({"Request Moderated", "Content Moderated"})
+"""The statuses of `FAILED` that refuse the request or its image as unsafe: the same request,
+seed included, is refused again."""
 
 MEDIA_TYPES = {"jpeg": "image/jpeg", "png": "image/png"}
 
@@ -130,6 +136,9 @@ class BflSettings:
     request_timeout_s: float = 30
     render_timeout_min: int = 30
     """A render still not done after this many minutes counts as failed."""
+    daily_budget_credits: float = 100.0
+    """Once the renders started today cost this many credits (BFL bills 100 per US dollar), no
+    retry and no picture of a new round starts. The day's first three always start."""
     scene_from_appointments: bool = False
     """Opt-in: set each image in a scene for the dress code the day's appointments ask for.
     Off, every image is set in the scene for a day without appointments."""
@@ -162,6 +171,8 @@ class BflSettings:
             raise InvalidSettings("request_timeout_s must be positive")
         if not 1 <= self.render_timeout_min <= MAX_RENDER_TIMEOUT_MIN:
             raise InvalidSettings(f"render_timeout_min must be 1 to {MAX_RENDER_TIMEOUT_MIN}")
+        if self.daily_budget_credits < 0:
+            raise InvalidSettings("daily_budget_credits must be 0 or more")
         unknown = sorted(self.scenes.keys() - DEFAULT_SCENES.keys())
         if unknown:
             raise InvalidSettings(f"unknown scenes: {', '.join(unknown)}")
@@ -200,17 +211,19 @@ class BflFluxImageGenerator:
         items: Sequence[tuple[ClothingItem, Image]],
         occasion: DressCode | None = None,
         person: Image | None = None,
-    ) -> RenderJob:
-        """Submits the outfit and returns the task's polling URL as the job token."""
+    ) -> Submission:
+        """Submits the outfit and returns the task's polling URL as the job token, with the
+        cost in credits that BFL reports for the task."""
         if not items:
             raise ImageGenerationFailed("an outfit without items cannot be rendered")
         payload = self.payload(items, occasion, person)
         url = f"{self.base_url}/v1/{self.settings.model}"
         submitted = _object(self._post(url, payload), "the submission")
+        cost = submitted.get("cost")
         logger.info(
             "BFL task %s: %s credits, %s input MP, %s output MP",
             submitted.get("id"),
-            submitted.get("cost"),
+            cost,
             submitted.get("input_mp"),
             submitted.get("output_mp"),
         )
@@ -221,12 +234,13 @@ class BflFluxImageGenerator:
             raise ImageGenerationFailed(
                 f"BFL sent a polling_url on an unexpected host: {polling_url}"
             )
-        return RenderJob(polling_url)
+        return Submission(RenderJob(polling_url), _cost(cost))
 
     def check(self, job: RenderJob) -> Image | None:
         """Asks once how the task is doing: the image when it is ready, None while it runs or
-        when BFL cannot answer right now. Raises `ImageGenerationFailed` when the task ended
-        without an image or is gone (its result expired), so it must be started again."""
+        when BFL cannot answer right now. Raises `ImageModerated` when BFL refused the request
+        or its image as unsafe, and `ImageGenerationFailed` when the task ended without an
+        image otherwise or is gone (its result expired), so it must be started again."""
         if not self._may_send_key(job):
             raise ImageGenerationFailed(f"not a BFL polling URL: {job}")
         request = urllib.request.Request(job, headers=self._headers())
@@ -239,6 +253,8 @@ class BflFluxImageGenerator:
             logger.info("BFL could not answer for now, checking again later: %s", error)
             return None
         status = answer.get("status")
+        if status in MODERATED:
+            raise ImageModerated(f"BFL ended the task with {status}{_detail(answer)}")
         if status in FAILED:
             raise ImageGenerationFailed(f"BFL ended the task with {status}{_detail(answer)}")
         return None
@@ -480,6 +496,13 @@ def _sample(answer: dict[str, object]) -> str:
     if not isinstance(sample, str) or not sample:
         raise ImageGenerationFailed("BFL reported the task ready but sent no sample URL")
     return sample
+
+
+def _cost(cost: object) -> float | None:
+    """The task's cost as BFL reports it, or None when it sent no usable number."""
+    if isinstance(cost, bool) or not isinstance(cost, int | float) or not math.isfinite(cost):
+        return None
+    return float(cost)
 
 
 def _detail(answer: dict[str, object]) -> str:
