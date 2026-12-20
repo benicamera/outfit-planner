@@ -8,12 +8,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 
 from outfit_planner.application.ports import (
+    Charge,
     Image,
     ImageGenerationFailed,
+    ImageModerated,
     PhotoUnavailable,
     RenderJob,
     RenderState,
     SourceUnavailable,
+    Submission,
 )
 from outfit_planner.domain.context import Appointment, CurationContext, DailyWeather
 from outfit_planner.domain.errors import ItemNotFound
@@ -92,12 +95,15 @@ class ScriptedCurator:
 
 @dataclass
 class FakeImageGenerator:
-    """Starts a job per outfit and finishes it after `checks_needed` checks. Outfits in
-    `failing` fail when checked; outfits in `refused` fail to start."""
+    """Starts a job per outfit, billed `cost` credits, and finishes it after `checks_needed`
+    checks. Outfits in `failing` fail when checked, outfits in `moderated` are moderated when
+    checked, and outfits in `refused` fail to start."""
 
     failing: set[frozenset[ItemId]] = field(default_factory=set[frozenset[ItemId]])
+    moderated: set[frozenset[ItemId]] = field(default_factory=set[frozenset[ItemId]])
     refused: set[frozenset[ItemId]] = field(default_factory=set[frozenset[ItemId]])
     checks_needed: int = 1
+    cost: float | None = 10.0
     received: list[list[tuple[ItemId, Image]]] = field(
         default_factory=list[list[tuple[ItemId, Image]]]
     )
@@ -111,18 +117,23 @@ class FakeImageGenerator:
         items: Sequence[tuple[ClothingItem, Image]],
         occasion: DressCode | None = None,
         person: Image | None = None,
-    ) -> RenderJob:
+    ) -> Submission:
         ids = frozenset(item.id for item, _ in items)
         if ids in self.refused:
             raise ImageGenerationFailed("model refused")
         self.received.append([(item.id, photo) for item, photo in items])
         self.scenes.append((occasion, person))
-        return RenderJob(f"job-{len(self.received)}:" + "+".join(sorted(ids)))
+        return Submission(
+            RenderJob(f"job-{len(self.received)}:" + "+".join(sorted(ids))), self.cost
+        )
 
     def check(self, job: RenderJob) -> Image | None:
         self.checks[job] = self.checks.get(job, 0) + 1
         ids = job.split(":", 1)[1]
-        if frozenset(ItemId(i) for i in ids.split("+")) in self.failing:
+        outfit = frozenset(ItemId(i) for i in ids.split("+"))
+        if outfit in self.moderated:
+            raise ImageModerated("content moderated")
+        if outfit in self.failing:
             raise ImageGenerationFailed("model unavailable")
         if self.checks[job] < self.checks_needed:
             return None
@@ -141,6 +152,17 @@ class InMemoryRenders:
 
     def remove(self, key: OutfitKey) -> None:
         self.states.pop(key, None)
+
+
+class InMemoryCosts:
+    def __init__(self) -> None:
+        self.charges: list[Charge] = []
+
+    def charges_on(self, day: date) -> list[Charge]:
+        return [charge for charge in self.charges if charge.day == day]
+
+    def add(self, charge: Charge) -> None:
+        self.charges.append(charge)
 
 
 class InMemoryImageStore:
