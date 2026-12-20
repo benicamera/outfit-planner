@@ -402,6 +402,8 @@ def test_a_render_that_fails_is_logged_by_its_items_not_its_key(
         "rendering dress, sneakers did not start: model refused",
         "rendering an outfit failed: model unavailable",
     ]
+
+
 def test_each_started_render_is_charged_to_the_ledger() -> None:
     world = World()
     world.generator.cost = 4.5
