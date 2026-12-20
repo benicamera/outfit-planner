@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import Enum
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -14,7 +15,7 @@ from outfit_planner.adapters.outbound.clock import SystemClock
 from outfit_planner.adapters.outbound.imaging.bfl_flux import BflFluxImageGenerator, BflSettings
 from outfit_planner.adapters.outbound.imaging.unavailable import NoImageGenerator
 from outfit_planner.adapters.outbound.persistence.json_files import (
-    JsonRenderJobs,
+    JsonRenders,
     JsonSuggestions,
     JsonWardrobe,
 )
@@ -32,7 +33,7 @@ from outfit_planner.application.ports import (
     Clock,
     ItemPhotoStore,
     OutfitImageGenerator,
-    RenderJobs,
+    Renders,
     SuggestionRepository,
     WardrobeRepository,
     WeatherProvider,
@@ -43,7 +44,7 @@ from outfit_planner.application.render_day_images import (
     PlanDayRenders,
     RenderDayImages,
 )
-from outfit_planner.application.reroll_day import RerollDay
+from outfit_planner.application.reroll_day import RerollDay, UndoReroll
 from outfit_planner.application.wardrobe import (
     AddItem,
     GetWardrobeView,
@@ -53,7 +54,7 @@ from outfit_planner.application.wardrobe import (
     UnretireItem,
     WashItem,
 )
-from outfit_planner.application.wear import ChooseOutfit, RecordWornOutfit
+from outfit_planner.application.wear import ChooseOutfit, RecordWornOutfit, UndoChoice
 from outfit_planner.config import Location, Settings, load_settings
 from outfit_planner.domain.curation import RuleBasedCurator
 from outfit_planner.domain.errors import InvalidSettings
@@ -88,7 +89,9 @@ class App:
 
     curate_day: CurateDay
     reroll_day: RerollDay
+    undo_reroll: UndoReroll
     choose_outfit: ChooseOutfit
+    undo_choice: UndoChoice
     record_worn_outfit: RecordWornOutfit
     add_item: AddItem
     revise_item: ReviseItem
@@ -106,7 +109,7 @@ class App:
     photos: ItemPhotoStore
     renders_images: bool
     """False when there is no image generator (no API key), so images stay placeholders."""
-    render_jobs: RenderJobs
+    renders: Renders
     wardrobe: WardrobeRepository
     suggestions: SuggestionRepository
     weather: WeatherProvider
@@ -116,8 +119,8 @@ class App:
 def build_app(data_dir: Path) -> App:
     """Wires the app over a data folder: `settings.json`, `wardrobe.json`, `days/`, `photos/`,
     `user/` (the photo of the user that outfit images show), `images/` (the generated
-    images), `renders.json` (the renders under way) and, optionally, the secrets
-    `bfl_api_key` and `calendar_url`."""
+    images), `renders.json` (the renders under way and the ones that failed) and,
+    optionally, the secrets `bfl_api_key` and `calendar_url`."""
     settings_file = data_dir / "settings.json"
     settings = load_settings(settings_file) if settings_file.exists() else Settings()
     location = settings.location
@@ -132,7 +135,8 @@ def build_app(data_dir: Path) -> App:
     curator = RuleBasedCurator(settings.curation)
     user_photo = FileUserPhoto(data_dir / "user")
     images = FileImageStore(data_dir / "images")
-    jobs = JsonRenderJobs(data_dir / "renders.json")
+    renders = JsonRenders(data_dir / "renders.json")
+    clock = SystemClock(None if location is None else location.timezone)
     generator = _image_generator(data_dir, settings)
     calendar = _calendar(data_dir, location)
     plan = PlanDayRenders(
@@ -145,7 +149,9 @@ def build_app(data_dir: Path) -> App:
     return App(
         curate_day=CurateDay(wardrobe, suggestions, weather, calendar, curator),
         reroll_day=RerollDay(wardrobe, suggestions, curator),
+        undo_reroll=UndoReroll(suggestions),
         choose_outfit=ChooseOutfit(suggestions),
+        undo_choice=UndoChoice(suggestions),
         record_worn_outfit=RecordWornOutfit(suggestions, wardrobe),
         add_item=AddItem(wardrobe, photos),
         revise_item=ReviseItem(wardrobe, photos),
@@ -154,19 +160,25 @@ def build_app(data_dir: Path) -> App:
         wash_item=WashItem(wardrobe),
         set_user_photo=SetUserPhoto(user_photo),
         plan_day_renders=plan,
-        render_day_images=RenderDayImages(plan, photos, generator, images, jobs),
-        collect_images=CollectImages(generator, images, jobs),
+        render_day_images=RenderDayImages(plan, photos, generator, images, renders, clock),
+        collect_images=CollectImages(
+            generator,
+            images,
+            renders,
+            clock,
+            timeout=timedelta(minutes=settings.imaging.render_timeout_min),
+        ),
         outfit_image=GetOutfitImage(images),
-        day_view=GetDayView(plan, suggestions, wardrobe, images, jobs),
+        day_view=GetDayView(plan, suggestions, wardrobe, images, renders),
         wardrobe_view=GetWardrobeView(wardrobe, suggestions),
         images=images,
         photos=photos,
         renders_images=not isinstance(generator, NoImageGenerator),
-        render_jobs=jobs,
+        renders=renders,
         wardrobe=wardrobe,
         suggestions=suggestions,
         weather=weather,
-        clock=SystemClock(None if location is None else location.timezone),
+        clock=clock,
     )
 
 

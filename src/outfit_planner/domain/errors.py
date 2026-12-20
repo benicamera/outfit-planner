@@ -26,6 +26,10 @@ class AlreadyWorn(DomainError):
     """Something was worn that day, so the day cannot be re-rolled."""
 
 
+class NothingToUndo(DomainError):
+    """The day holds no choice, or no re-roll, to undo."""
+
+
 class InvalidChoice(DomainError):
     pass
 

@@ -25,7 +25,13 @@ from outfit_planner.adapters.outbound.imaging.shrink import (
 )
 from outfit_planner.adapters.outbound.persistence.json_files import CorruptStore
 from outfit_planner.adapters.outbound.storage.files import FolderBusy, folder_lock
-from outfit_planner.application.ports import Image, SourceUnavailable, WardrobeRepository
+from outfit_planner.application.ports import (
+    Image,
+    RenderFailed,
+    Rendering,
+    SourceUnavailable,
+    WardrobeRepository,
+)
 from outfit_planner.application.wardrobe import item_order
 from outfit_planner.bootstrap import App, build_app
 from outfit_planner.domain.errors import DayNotFound, DomainError, ItemNotFound
@@ -85,6 +91,11 @@ def _choose(app: App, args: argparse.Namespace) -> str:
     return _show(app, app.choose_outfit(_day(app, args.date), args.number - 1))
 
 
+def _undo(app: App, args: argparse.Namespace) -> str:
+    undo = app.undo_choice if args.what == "choice" else app.undo_reroll
+    return _show(app, undo(_day(app, args.date)))
+
+
 def _wore(app: App, args: argparse.Namespace) -> str:
     item_ids = [_resolve(app.wardrobe, ref) for ref in args.items]
     return _show(app, app.record_worn_outfit(_day(app, args.date), item_ids))
@@ -142,7 +153,8 @@ def _edit(app: App, args: argparse.Namespace) -> str:
 
 
 def _retire(app: App, args: argparse.Namespace) -> str:
-    return f"retired {app.retire_item(_resolve(app.wardrobe, args.item)).details.name}"
+    retired = app.retire_item(_resolve(app.wardrobe, args.item))
+    return f"retired {retired.details.name}; `unretire` brings it back"
 
 
 def _unretire(app: App, args: argparse.Namespace) -> str:
@@ -163,9 +175,9 @@ def _render(app: App, args: argparse.Namespace) -> str:
     day = app.curate_day(_day(app, args.date)).day
     result = app.render_day_images(day)
     if result.failures and not result.started:
-        raise CliError(f"no image render started: {result.failures[0]}")
+        raise CliError(f"no image render started: {result.failures[0].detail}")
     lines = [f"started {result.started} image render(s) for {day}; `collect` stores them"]
-    lines += [f"not started: {failure}" for failure in result.failures]
+    lines += [f"not started: {failure.detail}" for failure in result.failures]
     return "\n".join(lines)
 
 
@@ -178,19 +190,22 @@ def _collect(app: App, args: argparse.Namespace) -> str:
 
 
 def _images(app: App, args: argparse.Namespace) -> str:
-    renders = app.plan_day_renders(_day(app, args.date))
-    pending = app.render_jobs.pending()
+    planned = app.plan_day_renders(_day(app, args.date))
+    renders = app.renders.all()
     lines: list[str] = []
-    for number, render in enumerate(renders.outfits, start=1):
+    for number, render in enumerate(planned.outfits, start=1):
         names = ", ".join(item.details.name for item in sorted(render.items, key=item_order))
         path = app.images.path(render.key)
+        state = renders.get(render.key)
         if path is not None:
-            state = str(path)
-        elif render.key in pending:
-            state = "pending, rendering"
+            shown = str(path)
+        elif isinstance(state, Rendering):
+            shown = "pending, rendering"
+        elif isinstance(state, RenderFailed):
+            shown = f"failed: {state.detail}; `render` tries again"
         else:
-            state = "pending, not started: run `render`"
-        lines.append(f"{number}. {names}: {state}")
+            shown = "pending, not started: run `render`"
+        lines.append(f"{number}. {names}: {shown}")
     return "\n".join(lines)
 
 
@@ -333,6 +348,13 @@ def _parser() -> argparse.ArgumentParser:
     command("reroll", _reroll, "offer three new outfits for the day", dated)
     choose = command("choose", _choose, "pick one of the three outfits", dated)
     choose.add_argument("number", type=int, choices=range(1, OUTFITS_PER_ROUND + 1))
+    undo = command("undo", _undo, "undo the day's choice or its last re-roll", dated)
+    undo.add_argument(
+        "what",
+        choices=["choice", "reroll"],
+        help="choice: forget what was worn, chosen or recorded with `wore`; "
+        "reroll: bring back the outfits shown before the last re-roll",
+    )
     wore = command("wore", _wore, "record an outfit that was not suggested", dated)
     wore.add_argument("items", nargs="+", metavar="ITEM", help=ITEM_HELP)
     command("weather", _weather, "show the day's forecast", dated)

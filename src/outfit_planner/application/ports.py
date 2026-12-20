@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
+from enum import Enum
 from typing import NewType, Protocol
 
 from outfit_planner.domain.context import Appointment, CurationContext, DailyWeather
@@ -29,6 +30,10 @@ class ImageGenerationFailed(Exception):
 
 class ApiKeyRefused(ImageGenerationFailed):
     """The image service refused the API key."""
+
+
+class PhotoUnavailable(Exception):
+    """A stored photo is gone or cannot be read."""
 
 
 class WardrobeRepository(Protocol):
@@ -100,12 +105,46 @@ class OutfitImageGenerator(Protocol):
         ...
 
 
-class RenderJobs(Protocol):
-    """The renders that were started and not yet collected, by the key of their image."""
+@dataclass(frozen=True)
+class Rendering:
+    """A render under way: the generator's job and when it was started."""
 
-    def pending(self) -> dict[OutfitKey, RenderJob]: ...
+    job: RenderJob
+    started: datetime
 
-    def put(self, key: OutfitKey, job: RenderJob) -> None: ...
+
+class FailureReason(Enum):
+    """Why the last render of an outfit ended without an image."""
+
+    PHOTO_UNAVAILABLE = "photo_unavailable"
+    """A photo of one of its items is gone or cannot be read, so it was not started."""
+    NOT_STARTED = "not_started"
+    """The image generator refused to start it."""
+    NO_IMAGE = "no_image"
+    """The image generator ended it without an image."""
+    TIMED_OUT = "timed_out"
+    """It was still not done when the render timeout ran out."""
+
+
+@dataclass(frozen=True)
+class RenderFailed:
+    """The last render of an outfit ended without an image: why, the details, and when."""
+
+    reason: FailureReason
+    detail: str
+    at: datetime
+
+
+RenderState = Rendering | RenderFailed
+
+
+class Renders(Protocol):
+    """The renders of images not stored yet, by image key: the one under way, or how the
+    last one failed. A key with neither has no render."""
+
+    def all(self) -> dict[OutfitKey, RenderState]: ...
+
+    def put(self, key: OutfitKey, state: RenderState) -> None: ...
 
     def remove(self, key: OutfitKey) -> None: ...
 
@@ -121,7 +160,9 @@ class ItemPhotoStore(Protocol):
         """Stores the photo under the hash of its bytes and returns that reference."""
         ...
 
-    def get(self, ref: PhotoRef) -> Image: ...
+    def get(self, ref: PhotoRef) -> Image:
+        """Raises `PhotoUnavailable` when the photo is gone or cannot be read."""
+        ...
 
 
 class UserPhotoStore(Protocol):
@@ -139,4 +180,8 @@ class UserPhotoStore(Protocol):
 class Clock(Protocol):
     def today(self) -> date:
         """Today in the user's time zone."""
+        ...
+
+    def now(self) -> datetime:
+        """The current moment, with its time zone."""
         ...
