@@ -46,22 +46,22 @@ def tried_again(failure: RenderFailed) -> bool:
 
 @dataclass(frozen=True)
 class OutfitRender:
-    """One outfit of the day's current round, with what its image shows and the key of it.
-    `wanted` is False once another outfit was worn that day, so its image is not drawn."""
+    """One outfit of the day's current round, with what its image shows and the key of it."""
 
     outfit: Outfit
     items: list[ClothingItem]
     key: OutfitKey
-    wanted: bool
 
 
 @dataclass(frozen=True)
 class DayRenders:
-    """The day's occasion, the user's photo and one `OutfitRender` per current outfit."""
+    """The day's occasion, the user's photo and one `OutfitRender` per current outfit.
+    `first_round` is True while the current round is the one the day was curated with."""
 
     occasion: DressCode | None
     person: Image | None
     outfits: list[OutfitRender]
+    first_round: bool
 
 
 @dataclass(frozen=True)
@@ -90,10 +90,8 @@ class PlanDayRenders:
         outfits: list[OutfitRender] = []
         for outfit in suggestion.current_round:
             items = self.wardrobe.get_many(outfit.item_ids)
-            key = outfit_key(items, occasion, person_ref)
-            wanted = suggestion.worn in (None, outfit)
-            outfits.append(OutfitRender(outfit, items, key, wanted))
-        return DayRenders(occasion, person, outfits)
+            outfits.append(OutfitRender(outfit, items, outfit_key(items, occasion, person_ref)))
+        return DayRenders(occasion, person, outfits, first_round=len(suggestion.rounds) == 1)
 
 
 @dataclass(frozen=True)
@@ -107,12 +105,14 @@ class Started:
 @dataclass(frozen=True)
 class RenderDayImages:
     """Starts rendering each outfit of the day's current round that has no image and no
-    render under way. It returns at once; `CollectImages` stores the images later. Once an
-    outfit was worn, the others of the round are left alone. A failed outfit is started again
-    while `tried_again` allows. No render starts once the renders started today have spent
-    `daily_budget` credits; those outfits are recorded as over budget and start when it
-    allows. Each accepted render's cost goes into the ledger. An outfit that cannot start is
-    recorded as failed, and the others still start."""
+    render under way. It returns at once; `CollectImages` stores the images later. The first
+    tries of a round start together, so the user can swipe through all three pictures: those
+    of the day's first round always, those of a new round only while the renders started
+    today have not spent `daily_budget` credits. A failed outfit is started again while
+    `tried_again` allows and the budget is not spent. An outfit kept back by the budget is
+    recorded as over budget and starts when it allows. Each accepted render's cost goes into
+    the ledger. An outfit that cannot start is recorded as failed, and the others still
+    start."""
 
     plan: PlanDayRenders
     photos: ItemPhotoStore
@@ -130,11 +130,13 @@ class RenderDayImages:
             return Started(0, [])
         today = self.clock.today()
         spent = sum(charge.credits or 0 for charge in self.ledger.charges_on(today))
+        first_tries_start = planned.first_round or spent < self.daily_budget
         started = 0
         failures: list[RenderFailed] = []
         for render, tries in due:
             now = self.clock.now()
-            if spent >= self.daily_budget:
+            allowed = first_tries_start if tries == 0 else spent < self.daily_budget
+            if not allowed:
                 detail = f"today's budget of {self.daily_budget:g} credits is spent"
                 outcome = RenderFailed(FailureReason.OVER_BUDGET, detail, now, tries)
             else:
@@ -155,7 +157,7 @@ class RenderDayImages:
         states = self.renders.all()
         due: list[tuple[OutfitRender, int]] = []
         for render in outfits:
-            if not render.wanted or self.images.get(render.key) is not None:
+            if self.images.get(render.key) is not None:
                 continue
             match states.get(render.key):
                 case None:

@@ -21,7 +21,6 @@ from tests.ui.conftest import PHONE, picture, serving
 pytestmark = pytest.mark.ui
 
 DRAWING = "Your picture is being drawn. It takes a few minutes."
-NOT_DRAWN = "This picture is not drawn, because you wore another outfit today."
 
 
 def outfits(page: Page) -> list[list[str]]:
@@ -175,19 +174,6 @@ def test_wearing_an_outfit_on_a_phone_keeps_it_on_screen(site: str, phone: Page)
 
     expect(second.get_by_text("Worn today")).to_be_in_viewport()
     expect(phone.locator(".stay").get_by_role("button", name="New outfits")).to_be_disabled()
-
-
-def test_once_an_outfit_is_worn_the_others_say_their_picture_is_not_drawn(
-    site: str, desktop: Page
-) -> None:
-    desktop.goto(site)
-    desktop.get_by_role("link", name="Show outfit 2").click()
-    desktop.get_by_role("button", name="Wear this").click()
-
-    desktop.get_by_role("link", name="Show outfit 3").click()
-
-    expect(shown(desktop).get_by_text(NOT_DRAWN)).to_be_visible()
-    expect(desktop.locator("#outfit-2").get_by_text(NOT_DRAWN)).to_have_count(0)
 
 
 def undo(page: Page) -> Locator:

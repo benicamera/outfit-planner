@@ -18,7 +18,8 @@ from outfit_planner.application.render_day_images import (
     RenderDayImages,
     Started,
 )
-from outfit_planner.application.wear import ChooseOutfit, RecordWornOutfit
+from outfit_planner.application.reroll_day import RerollDay
+from outfit_planner.application.wear import ChooseOutfit
 from outfit_planner.domain.context import Appointment
 from outfit_planner.domain.errors import DayNotFound
 from outfit_planner.domain.outfit import OutfitKey, outfit_key
@@ -45,6 +46,9 @@ TIMEOUT = timedelta(minutes=30)
 A = ids("tee", "jeans", "sneakers")
 B = ids("sweater", "jeans", "boots")
 C = ids("dress", "sneakers")
+D = ids("tee", "shorts", "boots")
+E = ids("sweater", "shorts", "sneakers")
+F = ids("dress", "boots", "coat")
 
 
 class World:
@@ -62,12 +66,13 @@ class World:
         self.costs = InMemoryCosts()
         self.budget = 100.0
         self.clock = FixedClock(DAY)
+        self.curator = ScriptedCurator([A, B, C, D, E, F])
         CurateDay(
             self.wardrobe,
             self.suggestions,
             StaticWeather(None),
             StaticAppointments(list(appointments)),
-            ScriptedCurator([A, B, C]),
+            self.curator,
         )(DAY)
 
     def _with_stored_photos(self, items: list[ClothingItem]) -> list[ClothingItem]:
@@ -101,6 +106,9 @@ class World:
 
     def wait(self, minutes: float) -> None:
         self.clock.moment += timedelta(minutes=minutes)
+
+    def reroll(self) -> None:
+        RerollDay(self.wardrobe, self.suggestions, self.curator)(DAY)
 
     def next_day(self) -> None:
         self.wait(24 * 60)
@@ -390,45 +398,85 @@ def test_each_started_render_is_charged_to_the_ledger() -> None:
     ]
 
 
-def test_no_render_starts_once_todays_renders_spent_the_budget() -> None:
+def test_the_days_first_three_pictures_start_whatever_the_budget() -> None:
+    world = World()
+    world.budget = 0
+
+    started = world.start()
+
+    assert started == Started(3, [])
+
+
+def test_new_outfits_are_drawn_whole_while_the_budget_is_not_spent() -> None:
+    world = World()
+    world.budget = 35
+    world.generator.cost = 10
+    world.render()
+
+    world.reroll()
+    started = world.start()
+
+    assert started == Started(3, [])
+    assert sum(charge.credits or 0 for charge in world.costs.charges) == 60
+
+
+def test_new_outfits_are_not_drawn_once_the_budget_is_spent() -> None:
     world = World()
     world.budget = 25
     world.generator.cost = 10
+    world.render()
 
+    world.reroll()
     started = world.start()
 
     detail = "today's budget of 25 credits is spent"
     over = RenderFailed(FailureReason.OVER_BUDGET, detail, world.clock.now(), attempts=0)
-    assert started == Started(3, [])
-    world.collect()
-    world.user_photo.put(ME)  # three new outfits to draw
-    assert world.start() == Started(0, [over, over, over])
+    assert started == Started(0, [over, over, over])
     assert len(world.generator.received) == 3
 
 
-def test_a_render_kept_back_by_the_budget_starts_the_next_day() -> None:
+def test_new_outfits_kept_back_by_the_budget_are_drawn_the_next_day() -> None:
     world = World()
-    world.budget = 15
+    world.budget = 25
     world.generator.cost = 10
+    world.render()
+    world.reroll()
     world.start()
 
     world.next_day()
     again = world.start(DAY)
 
-    assert again == Started(1, [])
+    assert again == Started(3, [])
+    days = [charge.day for charge in world.costs.charges]
+    assert days == [DAY] * 3 + [DAY + timedelta(days=1)] * 3
+
+
+def test_a_retry_waits_for_the_budget_and_is_no_try() -> None:
+    world = World()
+    world.budget = 25
+    world.generator.cost = 10
+    world.generator.failing = {frozenset(B)}
+    world.render()
+
+    again = world.start()
+
+    assert again.started == 0
+    assert [failure.reason for failure in again.failures] == [FailureReason.OVER_BUDGET]
+    assert world.failure(B).attempts == 1
     assert len(world.generator.received) == 3
-    assert [charge.day for charge in world.costs.charges] == [DAY, DAY, DAY + timedelta(days=1)]
 
 
 def test_a_render_whose_cost_is_unknown_is_recorded_and_costs_nothing() -> None:
     world = World()
     world.budget = 1
     world.generator.cost = None
+    world.render()
 
+    world.reroll()
     started = world.start()
 
     assert started == Started(3, [])
-    assert [charge.credits for charge in world.costs.charges] == [None] * 3
+    assert [charge.credits for charge in world.costs.charges] == [None] * 6
 
 
 def test_a_failing_outfit_is_tried_three_times_until_its_failure_is_forgotten() -> None:
@@ -473,23 +521,10 @@ def test_a_render_that_does_not_start_counts_as_a_try() -> None:
     ]
 
 
-def test_once_an_outfit_is_chosen_only_its_picture_is_drawn() -> None:
+def test_once_an_outfit_is_worn_the_others_are_still_drawn() -> None:
     world = World()
     ChooseOutfit(world.suggestions)(DAY, 1)
 
     started = world.start()
 
-    assert started == Started(1, [])
-    assert set(world.renders.states) == {world.key(B)}
-
-
-def test_once_another_outfit_is_worn_no_picture_is_drawn() -> None:
-    world = World()
-    world.generator.failing = {frozenset(A)}
-    world.render()
-    RecordWornOutfit(world.suggestions, world.wardrobe)(DAY, ids("dress", "boots"))
-
-    started = world.start()
-
-    assert started == Started(0, [])
-    assert len(world.generator.received) == 3
+    assert started == Started(3, [])

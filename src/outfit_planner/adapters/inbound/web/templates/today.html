@@ -11,7 +11,6 @@
 <div class="photos">{% for item in outfit.items[:4] %}<img src="{{ url_for('photo', ref=item.photo) }}" alt="">{% endfor %}</div>
 {% if caption %}<p data-stopped="Your picture could not be drawn. Reload the page to try again.">
 {%- if outfit.image == ImageState.RENDERING %}Your picture is being drawn. It takes a few minutes.
-{%- elif outfit.image == ImageState.SKIPPED %}This picture is not drawn, because you wore another outfit today.
 {%- elif not renders_images %}Pictures need a BFL API key. Set BFL_API_KEY, or save the key as bfl_api_key in your data folder.
 {%- elif outfit.image == ImageState.FAILED %}Your picture could not be drawn.
 {%- else %}Your picture has not started yet. Reload the page to try again.

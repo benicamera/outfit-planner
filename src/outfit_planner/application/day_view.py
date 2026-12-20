@@ -16,7 +16,7 @@ from outfit_planner.application.ports import (
     SuggestionRepository,
     WardrobeRepository,
 )
-from outfit_planner.application.render_day_images import OutfitRender, PlanDayRenders
+from outfit_planner.application.render_day_images import PlanDayRenders
 from outfit_planner.application.wardrobe import item_order
 from outfit_planner.domain.context import Appointment, DailyWeather
 from outfit_planner.domain.errors import DayNotFound
@@ -31,8 +31,6 @@ class ImageState(Enum):
     """The last render ended without an image; the next render run may start it again."""
     WAITING = "waiting"
     """No render under way and none failed: none started yet, or no image generator."""
-    SKIPPED = "skipped"
-    """Not drawn, because another outfit was worn that day."""
 
 
 @dataclass(frozen=True)
@@ -81,7 +79,7 @@ class GetDayView:
                 number,
                 sorted(render.items, key=item_order),
                 render.key,
-                self._image(render, renders),
+                self._image(render.key, renders),
                 worn=suggestion.chosen_index == number - 1,
             )
             for number, render in enumerate(self.plan(day).outfits, start=1)
@@ -105,14 +103,12 @@ class GetDayView:
             earlier=[items(outfit) for outfit in earlier],
         )
 
-    def _image(self, render: OutfitRender, renders: Mapping[OutfitKey, RenderState]) -> ImageState:
-        if self.images.get(render.key) is not None:
+    def _image(self, key: OutfitKey, renders: Mapping[OutfitKey, RenderState]) -> ImageState:
+        if self.images.get(key) is not None:
             return ImageState.READY
-        match renders.get(render.key):
+        match renders.get(key):
             case Rendering():
                 return ImageState.RENDERING
-            case _ if not render.wanted:
-                return ImageState.SKIPPED
             case RenderFailed():
                 return ImageState.FAILED
             case None:

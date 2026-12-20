@@ -202,8 +202,6 @@ def _images(app: App, args: argparse.Namespace) -> str:
             shown = str(path)
         elif isinstance(state, Rendering):
             shown = "pending, rendering"
-        elif not render.wanted:
-            shown = "not drawn: another outfit was worn"
         elif isinstance(state, RenderFailed):
             again = "`render` tries again" if tried_again(state) else "not tried again"
             shown = f"failed: {state.detail}; {again}"

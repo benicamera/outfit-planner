@@ -690,42 +690,24 @@ def test_a_moderated_outfit_is_not_submitted_again(
     assert len(bfl.submitted) == 3
 
 
-def test_renders_stop_at_the_daily_budget_and_their_costs_are_kept(
+def test_new_outfits_past_the_daily_budget_are_not_drawn_and_costs_are_kept(
     cli: Cli, ids: dict[str, str], bfl: FakeBfl, tmp_path: Path
 ) -> None:
     data = tmp_path / "data"
-    imaging = {"endpoint": bfl.base_url, "daily_budget_credits": 10}
+    imaging = {"endpoint": bfl.base_url, "daily_budget_credits": 20}
     (data / "settings.json").write_text(json.dumps({"imaging": imaging}))
     bfl.submit_extra = {"cost": 9}
 
-    result = cli("render", "--date", DAY)
+    first = cli("render", "--date", DAY)
+    cli("reroll", "--date", DAY)
+    rerolled = cli("render", "--date", DAY)
 
-    assert result.out.splitlines() == [
-        f"started 2 image render(s) for {DAY}; `collect` stores them",
-        "not started: today's budget of 10 credits is spent",
-    ]
+    assert first.out.startswith(f"started 3 image render(s) for {DAY}")
+    assert rerolled.code == 1
+    assert "error: no image render started: today's budget of 20 credits is spent" in rerolled.err
     charges = json.loads((data / "costs.json").read_text())
-    assert [charge["credits"] for charge in charges] == [9.0, 9.0]
-    assert len(bfl.submitted) == 2
-
-
-def test_once_an_outfit_is_chosen_only_its_picture_is_drawn(
-    cli: Cli, ids: dict[str, str], bfl: FakeBfl
-) -> None:
-    cli("today", "--date", DAY)
-    cli("choose", "2", "--date", DAY)
-
-    result = cli("render", "--date", DAY)
-    images = cli("images", "--date", DAY)
-
-    assert result.out.startswith("started 1 image render(s)")
-    states = [line.split(": ", 1)[1] for line in images.out.splitlines()]
-    assert states == [
-        "not drawn: another outfit was worn",
-        "pending, rendering",
-        "not drawn: another outfit was worn",
-    ]
-    assert len(bfl.submitted) == 1
+    assert [charge["credits"] for charge in charges] == [9.0] * 3
+    assert len(bfl.submitted) == 3
 
 
 def test_the_api_key_file_in_the_data_folder_is_read(

@@ -137,8 +137,8 @@ class BflSettings:
     render_timeout_min: int = 30
     """A render still not done after this many minutes counts as failed."""
     daily_budget_credits: float = 100.0
-    """No render starts once the renders started today cost this many credits (BFL bills 100
-    credits per US dollar)."""
+    """Once the renders started today cost this many credits (BFL bills 100 per US dollar), no
+    retry and no picture of a new round starts. The day's first three always start."""
     scene_from_appointments: bool = False
     """Opt-in: set each image in a scene for the dress code the day's appointments ask for.
     Off, every image is set in the scene for a day without appointments."""

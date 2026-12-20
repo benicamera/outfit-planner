@@ -96,8 +96,8 @@ IMAGING_ROWS = {
     ),
     "daily_budget_credits": (
         "Daily budget (credits)",
-        "No picture starts once today's pictures cost this much. BFL bills 100 credits per "
-        "US dollar.",
+        "Once today's pictures cost this much, failed pictures and new outfits are not drawn. "
+        "The day's first three always are. BFL bills 100 credits per US dollar.",
     ),
     "prompt_upsampling": ("Let the model expand the prompt", ""),
     "scene_from_appointments": (

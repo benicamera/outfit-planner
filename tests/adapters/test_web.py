@@ -241,20 +241,22 @@ def test_reloading_today_does_not_submit_a_moderated_picture_again(
     assert len(bfl.submitted) == 3
 
 
-def test_once_an_outfit_is_worn_the_others_are_not_drawn(
+def test_new_outfits_past_the_daily_budget_are_not_drawn(
     items: dict[str, ClothingItem], data: Path, bfl: FakeBfl
 ) -> None:
     bfl.statuses = ["Pending"]
-    app = build_app(data)
-    app.curate_day(date.today())
-    app.choose_outfit(date.today(), 1)
+    bfl.submit_extra = {"cost": 9}
+    imaging = {"endpoint": bfl.base_url, "daily_budget_credits": 20}
+    (data / "settings.json").write_text(json.dumps({"imaging": imaging}))
     client = create_app(data).test_client()
 
-    page = text(_page(client))
+    first = text(_page(client))
+    _post(client, "/reroll")
+    rerolled = text(_page(client))
 
-    assert page.count("This picture is not drawn, because you wore another outfit today.") == 2
-    assert page.count("Your picture is being drawn.") == 1
-    assert len(bfl.submitted) == 1
+    assert first.count("Your picture is being drawn.") == 3
+    assert rerolled.count("Your picture could not be drawn.") == 3
+    assert len(bfl.submitted) == 3
 
 
 def test_a_stored_picture_is_shown_and_served(
