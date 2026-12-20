@@ -3,8 +3,9 @@ import numpy as np
 import pytest
 from cv2.typing import MatLike
 
-from outfit_planner.adapters.outbound.imaging.shrink import shrink
-from outfit_planner.application.ports import Image, ImageGenerationFailed
+from outfit_planner.adapters.outbound.imaging.shrink import UnusablePhoto, shrink
+from outfit_planner.application.ports import Image
+from tests.builders import oversized_png
 
 BUDGET = 64 * 64
 
@@ -63,6 +64,22 @@ def test_a_cut_out_is_laid_on_white(dtype: type[np.unsignedinteger]) -> None:
     assert list(flat[height - 3, 2]) == pytest.approx([255, 255, 255], abs=8)
 
 
-def test_bytes_that_are_no_image_fail() -> None:
-    with pytest.raises(ImageGenerationFailed, match="not readable"):
-        shrink(Image(b"not an image", "image/jpeg"), BUDGET)
+def test_a_small_photo_that_is_not_the_type_it_claims_becomes_a_jpeg() -> None:
+    image = encoded(np.full((16, 16, 3), 120, np.uint8), ".png", "image/jpeg")
+
+    shrunk = shrink(image, BUDGET)
+
+    assert shrunk.media_type == "image/jpeg"
+    assert shrunk.data.startswith(b"\xff\xd8\xff")
+    assert decoded(shrunk).shape == (16, 16, 3)
+
+
+@pytest.mark.parametrize("data", [b"not an image", b""])
+def test_bytes_that_are_no_image_fail(data: bytes) -> None:
+    with pytest.raises(UnusablePhoto, match="is not a BMP, JPEG, PNG, TIFF or WEBP image"):
+        shrink(Image(data, "image/jpeg"), BUDGET)
+
+
+def test_a_photo_with_more_pixels_than_may_be_decoded_fails() -> None:
+    with pytest.raises(UnusablePhoto, match="has more than 64 megapixels"):
+        shrink(Image(oversized_png(), "image/png"), BUDGET)

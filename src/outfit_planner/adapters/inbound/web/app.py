@@ -37,7 +37,12 @@ from outfit_planner.adapters.inbound.web.format import (
     weather_short,
 )
 from outfit_planner.adapters.inbound.web.settings_form import in_labels, raw_of, sections, values_of
-from outfit_planner.adapters.outbound.imaging.shrink import READABLE
+from outfit_planner.adapters.outbound.imaging.shrink import (
+    READABLE,
+    STORED_MAX_PIXELS,
+    UnusablePhoto,
+    shrink,
+)
 from outfit_planner.adapters.outbound.persistence.json_files import CorruptStore
 from outfit_planner.adapters.outbound.storage.files import FolderBusy, folder_lock
 from outfit_planner.application.day_view import DayView, ImageState
@@ -690,10 +695,10 @@ def _wash_cycle(wears: str, days: str) -> WashCycle | None:
 def _photo(upload: FileStorage | None) -> Image:
     if upload is None or not upload.filename:
         raise FormError("Choose a photo of the item.")
-    if upload.mimetype not in READABLE:
-        kinds = sorted(kind.removeprefix("image/").upper() for kind in READABLE)
-        raise FormError(f"The photo must be a {', '.join(kinds[:-1])} or {kinds[-1]} image.")
-    return Image(upload.read(), upload.mimetype)
+    try:
+        return shrink(Image(upload.read(), upload.mimetype), STORED_MAX_PIXELS)
+    except UnusablePhoto as error:
+        raise FormError(f"The photo {error}.") from None
 
 
 def _shown(view: DayView, asked: str) -> int:

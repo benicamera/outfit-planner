@@ -23,7 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import IO, cast
 
-from outfit_planner.adapters.outbound.imaging.shrink import shrink
+from outfit_planner.adapters.outbound.imaging.shrink import UnusablePhoto, shrink
 from outfit_planner.application.ports import Image, ImageGenerationFailed, RenderJob
 from outfit_planner.domain.errors import InvalidSettings
 from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode
@@ -269,7 +269,10 @@ class BflFluxImageGenerator:
         return body
 
     def _reference(self, photo: Image) -> str:
-        return _base64(shrink(photo, self.settings.reference_max_pixels))
+        try:
+            return _base64(shrink(photo, self.settings.reference_max_pixels))
+        except UnusablePhoto as error:
+            raise ImageGenerationFailed(f"a reference photo {error}") from error
 
     def _post(self, url: str, payload: dict[str, object]) -> object:
         request = urllib.request.Request(

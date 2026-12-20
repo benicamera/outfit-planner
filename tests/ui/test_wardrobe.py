@@ -10,6 +10,7 @@ import pytest
 from playwright.sync_api import Dialog, Locator, Page, expect
 
 from outfit_planner.adapters.inbound.web.format import short_date
+from tests.builders import oversized_png
 from tests.ui.conftest import WARDROBE, picture
 
 pytestmark = pytest.mark.ui
@@ -73,6 +74,26 @@ def test_an_item_added_with_its_photo_shows_in_the_wardrobe(
     expect(shirt.get_by_text("Top. Warmth 3 of 5. Smart casual.")).to_be_visible()
     shown = shirt.get_by_role("img", name="Photo of Blue shirt")
     assert shown.evaluate("img => img.decode().then(() => img.naturalWidth)") == 32
+
+
+def test_a_photo_too_large_to_decode_is_refused_on_the_form(
+    site: str, desktop: Page, tmp_path: Path
+) -> None:
+    photo = tmp_path / "shirt.png"
+    photo.write_bytes(oversized_png())
+    desktop.goto(f"{site}/wardrobe/new")
+
+    desktop.get_by_label("Photo", exact=True).set_input_files(photo)
+    desktop.get_by_label("Name", exact=True).fill("Blue shirt")
+    desktop.get_by_label("Kind", exact=True).select_option(label="Top")
+    desktop.get_by_label("Smart casual", exact=True).check()
+    desktop.get_by_role("button", name="Add item").click()
+
+    refusal = "The photo has more than 64 megapixels; save a smaller copy."
+    expect(desktop.get_by_role("alert")).to_have_text(refusal)
+    expect(desktop.get_by_label("Name", exact=True)).to_have_value("Blue shirt")
+    desktop.goto(f"{site}/wardrobe")
+    expect(desktop.get_by_text("9 items.", exact=True)).to_be_visible()
 
 
 def test_an_item_marked_as_washed_is_in_the_wash_until_its_last_day(
