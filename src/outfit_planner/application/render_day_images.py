@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
@@ -28,7 +29,7 @@ from outfit_planner.application.wardrobe import item_order
 from outfit_planner.domain.curation import DEFAULT_SETTINGS, CurationSettings, required_dress_code
 from outfit_planner.domain.errors import DayNotFound
 from outfit_planner.domain.outfit import Outfit, OutfitKey, outfit_key
-from outfit_planner.domain.wardrobe import ClothingItem, DressCode
+from outfit_planner.domain.wardrobe import ClothingItem, DressCode, PhotoRef
 
 logger = logging.getLogger(__name__)
 
@@ -56,13 +57,19 @@ class OutfitRender:
 
 @dataclass(frozen=True)
 class DayRenders:
-    """The day's occasion, the user's photo and one `OutfitRender` per current outfit.
-    `first_round` is True while the current round is the one the day was curated with."""
+    """The day's scene (its occasion and the user's photo, with the photo's hash) and one
+    `OutfitRender` per current outfit. `first_round` is True while the current round is
+    the one the day was curated with."""
 
     occasion: DressCode | None
     person: Image | None
+    person_ref: PhotoRef | None
     outfits: list[OutfitRender]
     first_round: bool
+
+    def key(self, items: Iterable[ClothingItem]) -> OutfitKey:
+        """The key of the image of `items` in the day's scene, such as an earlier outfit's."""
+        return outfit_key(items, self.occasion, self.person_ref)
 
 
 @dataclass(frozen=True)
@@ -92,7 +99,13 @@ class PlanDayRenders:
         for outfit in suggestion.current_round:
             items = self.wardrobe.get_many(outfit.item_ids)
             outfits.append(OutfitRender(outfit, items, outfit_key(items, occasion, person_ref)))
-        return DayRenders(occasion, person, outfits, first_round=len(suggestion.rounds) == 1)
+        return DayRenders(
+            occasion,
+            person,
+            person_ref,
+            outfits,
+            first_round=len(suggestion.rounds) == 1,
+        )
 
 
 @dataclass(frozen=True)

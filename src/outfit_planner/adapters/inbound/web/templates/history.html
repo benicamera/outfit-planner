@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}History{% endblock %}
+{% block main %}
+<div class="page">
+<h1>History</h1>
+<p class="lead">Your past days, the latest first. Open one to see what it offered and to change what you wore.</p>
+<form class="jump" method="get" action="{{ url_for('day_page') }}">
+<div class="field">
+<label for="date">Open a day</label>
+<input type="date" id="date" name="date" max="{{ today.isoformat() }}" required>
+</div>
+<button class="button">Open</button>
+</form>
+{% if entries %}
+<ul class="history">
+{% for entry in entries %}
+<li><a href="{{ day_url(entry.day) }}"><span class="history-day">{{ entry.day|day_title(today) }}</span>
+<span class="history-worn">{% if entry.worn %}{{ entry.worn|names }}{% else %}Nothing marked as worn{% endif %}</span></a></li>
+{% endfor %}
+</ul>
+{% else %}
+<p>No past days yet. Every day you open Today is kept here.</p>
+{% endif %}
+</div>
+{% endblock %}

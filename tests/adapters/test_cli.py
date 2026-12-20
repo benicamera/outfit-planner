@@ -2,6 +2,7 @@ import json
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from datetime import date, timedelta
 from importlib.metadata import version
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import numpy as np
 import pytest
 
 from outfit_planner.adapters.inbound.cli.main import main
+from outfit_planner.adapters.outbound.clock import SystemClock
 from outfit_planner.adapters.outbound.imaging.shrink import STORED_MAX_PIXELS
 from outfit_planner.adapters.outbound.storage import files
 from outfit_planner.adapters.outbound.storage.files import folder_lock
@@ -61,8 +63,26 @@ class Result:
 Cli = Callable[..., Result]
 
 
+@dataclass
+class Today:
+    """The date the command line takes as today. A test moves it on to make a day past."""
+
+    day: date
+
+
 @pytest.fixture
-def cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Cli:
+def today(monkeypatch: pytest.MonkeyPatch) -> Today:
+    pinned = Today(date.fromisoformat(DAY))
+
+    def today(_clock: SystemClock) -> date:
+        return pinned.day
+
+    monkeypatch.setattr(SystemClock, "today", today)
+    return pinned
+
+
+@pytest.fixture
+def cli(tmp_path: Path, capsys: pytest.CaptureFixture[str], today: Today) -> Cli:
     def run(*argv: str) -> Result:
         code = main(["--data-dir", str(tmp_path / "data"), *argv])
         out, err = capsys.readouterr()
@@ -107,6 +127,46 @@ def test_today_again_shows_the_same_day(cli: Cli, ids: dict[str, str]) -> None:
     again = cli("today", "--date", DAY)
 
     assert again == first
+
+
+def test_today_shows_a_past_day_as_it_was_and_can_still_correct_its_choice(
+    cli: Cli, ids: dict[str, str], today: Today
+) -> None:
+    offered = cli("today", "--date", DAY)
+    cli("choose", "1", "--date", DAY)
+    today.day += timedelta(days=1)
+
+    shown = cli("today", "--date", DAY)
+    corrected = cli("choose", "3", "--date", DAY)
+
+    assert shown.code == 0
+    assert shown.outfits == [f"{offered.outfits[0]} (chosen)", *offered.outfits[1:]]
+    assert corrected.outfits == [*offered.outfits[:2], f"{offered.outfits[2]} (chosen)"]
+
+
+def test_a_past_day_without_outfits_gets_none(
+    cli: Cli, ids: dict[str, str], tmp_path: Path
+) -> None:
+    past = (date.fromisoformat(DAY) - timedelta(days=1)).isoformat()
+
+    today = cli("today", "--date", past)
+    render = cli("render", "--date", past)
+
+    assert (today.code, today.out) == (1, "")
+    assert today.err == f"error: {past} is in the past, so it gets no new outfits\n"
+    assert render.err == today.err
+    assert not (tmp_path / "data" / "days" / f"{past}.json").exists()
+
+
+def test_a_past_day_gets_no_new_outfits(cli: Cli, ids: dict[str, str], today: Today) -> None:
+    offered = cli("today", "--date", DAY).outfits
+    today.day += timedelta(days=1)
+
+    result = cli("reroll", "--date", DAY)
+
+    assert result.code == 1
+    assert result.err == f"error: {DAY} is in the past, so it gets no new outfits\n"
+    assert cli("today", "--date", DAY).outfits == offered
 
 
 def test_choosing_marks_the_chosen_outfit(cli: Cli, ids: dict[str, str]) -> None:

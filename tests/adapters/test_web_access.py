@@ -145,7 +145,7 @@ def test_a_form_sent_before_signing_in_changes_nothing(guarded: FlaskClient, dat
     assert not (data / "settings.json").exists()
 
 
-@pytest.mark.parametrize("url", ["/images/status", "/photos/" + "a" * 64])
+@pytest.mark.parametrize("url", ["/day/2026-12-17/images/status", "/photos/" + "a" * 64])
 def test_pictures_and_their_states_wait_for_the_password(guarded: FlaskClient, url: str) -> None:
     assert guarded.get(url).status_code == 302
 

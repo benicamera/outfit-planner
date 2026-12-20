@@ -5,6 +5,7 @@ from datetime import date
 
 from outfit_planner.application.ports import (
     AppointmentSource,
+    Clock,
     OutfitCurator,
     SourceUnavailable,
     SuggestionRepository,
@@ -12,6 +13,7 @@ from outfit_planner.application.ports import (
     WeatherProvider,
 )
 from outfit_planner.domain.context import Appointment, CurationContext, DailyWeather
+from outfit_planner.domain.errors import PastDay
 from outfit_planner.domain.suggestion import DailySuggestion
 
 
@@ -31,18 +33,28 @@ def load_context(
     )
 
 
+def refuse_past(clock: Clock, day: date) -> None:
+    """New outfits are for today and the days ahead: a day that is over keeps what it has."""
+    if day < clock.today():
+        raise PastDay(f"{day} is in the past, so it gets no new outfits")
+
+
 @dataclass(frozen=True)
 class CurateDay:
+    """The day's saved outfits or, for today or a later day that has none, its first round."""
+
     wardrobe: WardrobeRepository
     suggestions: SuggestionRepository
     weather: WeatherProvider
     appointments: AppointmentSource
     curator: OutfitCurator
+    clock: Clock
 
     def __call__(self, day: date) -> DailySuggestion:
         existing = self.suggestions.get(day)
         if existing is not None:
             return existing
+        refuse_past(self.clock, day)
         ctx = load_context(
             self.wardrobe, self.suggestions, day, self._weather(day), self._appointments(day)
         )

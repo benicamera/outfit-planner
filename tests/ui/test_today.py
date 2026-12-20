@@ -103,7 +103,7 @@ def finger_down(page: Page, start: float, end: float) -> Generator[None]:
 FIXED_PARTS = {
     "date": ".short-date",
     "weather": ".overlay-row p:not(.short-date)",
-    "wardrobe": ".overlay-row a",
+    "links": ".overlay-links",
     "new outfits": "button.side-action",
     "wore other": "a.side-action",
     "progress bar": ".progress",

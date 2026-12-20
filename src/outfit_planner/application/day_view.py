@@ -38,7 +38,8 @@ class ImageState(Enum):
 
 @dataclass(frozen=True)
 class OutfitView:
-    """One outfit of the current round. `number` counts from 1, as the user does."""
+    """One outfit of a round. `number` is its place in the round, counting from 1 as the
+    user does."""
 
     number: int
     items: list[ClothingItem]
@@ -52,8 +53,10 @@ class DayView:
     """The day as a UI shows it. Items are listed in `item_order`.
 
     `worn_elsewhere` is the outfit worn when it is not one of the current ones. `earlier`
-    holds the outfits of the earlier rounds, the latest round first. `supply` says how many
-    outfits the wardrobe makes that day and how many are still new; a re-roll needs one.
+    holds the outfits of the earlier rounds, the latest round first. Their images are not
+    drawn for them, so one is ready only if it was drawn while its round was current.
+    `supply` says how many outfits the wardrobe makes that day and how many are still new;
+    a re-roll needs one.
     """
 
     day: date
@@ -62,7 +65,7 @@ class DayView:
     outfits: list[OutfitView]
     worn_elsewhere: list[ClothingItem] | None
     can_reroll: bool
-    earlier: list[list[ClothingItem]]
+    earlier: list[OutfitView]
     supply: Supply
 
 
@@ -94,35 +97,36 @@ class GetDayView:
         suggestion = self.suggestions.get(day)
         if suggestion is None:
             raise DayNotFound(str(day))
+        planned = self.plan(day)
         renders = self.renders.all()
-        outfits = [
-            OutfitView(
-                number,
-                sorted(render.items, key=item_order),
-                render.key,
-                self._image(render.key, renders),
-                worn=suggestion.chosen_index == number - 1,
-            )
-            for number, render in enumerate(self.plan(day).outfits, start=1)
-        ]
-        earlier = [outfit for round_ in reversed(suggestion.rounds[:-1]) for outfit in round_]
         elsewhere = suggestion.worn if suggestion.chosen_index is None else None
-        shown = [*earlier, *([elsewhere] if elsewhere else [])]
+        shown = [*suggestion.offered, *([elsewhere] if elsewhere else [])]
         loaded = self.wardrobe.get_many({item_id for each in shown for item_id in each.item_ids})
         by_id = {item.id: item for item in loaded}
 
         def items(outfit: Outfit) -> list[ClothingItem]:
             return sorted((by_id[item_id] for item_id in outfit.item_ids), key=item_order)
 
+        def view(number: int, outfit: Outfit, key: OutfitKey) -> OutfitView:
+            image = self._image(key, renders)
+            return OutfitView(number, items(outfit), key, image, worn=outfit == suggestion.worn)
+
         supply = self.supply(day)
         return DayView(
             day=day,
             weather=suggestion.weather,
             appointments=suggestion.appointments,
-            outfits=outfits,
+            outfits=[
+                view(number, render.outfit, render.key)
+                for number, render in enumerate(planned.outfits, start=1)
+            ],
             worn_elsewhere=None if elsewhere is None else items(elsewhere),
             can_reroll=suggestion.worn is None and supply.new > 0,
-            earlier=[items(outfit) for outfit in earlier],
+            earlier=[
+                view(number, outfit, planned.key(items(outfit)))
+                for round_ in reversed(suggestion.rounds[:-1])
+                for number, outfit in enumerate(round_, start=1)
+            ],
             supply=supply,
         )
 

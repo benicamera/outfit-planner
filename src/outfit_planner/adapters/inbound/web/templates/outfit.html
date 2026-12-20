@@ -1,0 +1,19 @@
+{# An outfit's picture or, until it is drawn, its item photos. Import it with context. #}
+{% macro art(outfit, caption=true) %}
+<div class="art" data-key="{{ outfit.key }}" data-state="{{ outfit.image.value }}" data-alt="{% if caption %}Outfit {{ outfit.number }}: {{ outfit.items|names }}{% endif %}">
+{% if outfit.image == ImageState.READY %}
+<img class="picture" src="{{ url_for('image', key=outfit.key) }}" alt="{% if caption %}Outfit {{ outfit.number }}: {{ outfit.items|names }}{% endif %}">
+{% else %}
+<div class="placeholder">
+<div class="photos">{% for item in outfit.items[:4] %}<img src="{{ url_for('photo', ref=item.photo) }}" alt="">{% endfor %}</div>
+{% if caption %}<p data-stopped="Your picture could not be drawn. Reload the page to try again.">
+{%- if outfit.image == ImageState.RENDERING %}Your picture is being drawn. It takes a few minutes.
+{%- elif past %}No picture was drawn of this outfit.
+{%- elif not renders_images %}Pictures need a BFL API key. Set BFL_API_KEY, or save the key as bfl_api_key in your data folder.
+{%- elif outfit.image == ImageState.FAILED %}Your picture could not be drawn.
+{%- else %}Your picture has not started yet. Reload the page to try again.
+{%- endif %}</p>{% endif %}
+</div>
+{% endif %}
+</div>
+{% endmacro %}

@@ -115,6 +115,11 @@ def _post(client: FlaskClient, url: str, data: dict[str, object] | None = None) 
     return client.post(url, data=data or {}, headers=SAME_SITE)
 
 
+def _at(path: str = "") -> str:
+    """The address of today's page, or of `path` under it, as its forms name it."""
+    return f"/day/{date.today().isoformat()}{path}"
+
+
 def _worn(data: Path) -> list[str] | None:
     """The names of the items stored as worn today."""
     app = build_app(data)
@@ -210,9 +215,9 @@ def test_new_outfits_offer_the_last_ones_the_wardrobe_makes(
     _page(client)
     first = _outfits(data)
 
-    rerolled = text(_page(client, _post(client, "/reroll").location))
+    rerolled = text(_page(client, _post(client, _at("/reroll")).location))
     last = _outfits(data)
-    refused = text(_page(client, _post(client, "/reroll").location))
+    refused = text(_page(client, _post(client, _at("/reroll")).location))
 
     assert (len(first), len(last)) == (3, 2)
     assert not {tuple(outfit) for outfit in last} & {tuple(outfit) for outfit in first}
@@ -271,7 +276,7 @@ def test_a_picture_whose_item_photo_is_gone_could_not_be_drawn_and_the_others_ar
     client = create_app(data).test_client()
 
     page = text(_page(client))
-    states = client.get("/images/status").get_json()
+    states = client.get(_at("/images/status")).get_json()
 
     assert page.count("Your picture could not be drawn.") == 1
     assert page.count("Your picture is being drawn.") == 2
@@ -286,7 +291,7 @@ def test_reloading_today_does_not_submit_a_moderated_picture_again(
     bfl.statuses = ["Request Moderated"]
     client = create_app(data).test_client()
     _page(client)
-    states = client.get("/images/status").get_json()
+    states = client.get(_at("/images/status")).get_json()
 
     pages = [text(_page(client)) for _ in range(6)]
 
@@ -305,7 +310,7 @@ def test_new_outfits_past_the_daily_budget_are_not_drawn(
     client = create_app(data).test_client()
 
     first = text(_page(client))
-    _post(client, "/reroll")
+    _post(client, _at("/reroll"))
     rerolled = text(_page(client))
 
     assert first.count("Your picture is being drawn.") == 3
@@ -379,13 +384,17 @@ def test_a_request_for_another_host_name_is_refused(
         {"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "script"},
     ],
 )
-@pytest.mark.parametrize("url", ["/", "/images/status"])
+@pytest.mark.parametrize("path", [None, "", "/images/status"])
 def test_another_site_cannot_load_today_in_the_background(
-    items: dict[str, ClothingItem], data: Path, bfl: FakeBfl, url: str, fetch: dict[str, str]
+    items: dict[str, ClothingItem],
+    data: Path,
+    bfl: FakeBfl,
+    path: str | None,
+    fetch: dict[str, str],
 ) -> None:
     client = create_app(data).test_client()
 
-    response = client.get(url, headers=fetch)
+    response = client.get("/" if path is None else _at(path), headers=fetch)
 
     assert response.status_code == 403
     assert build_app(data).suggestions.get(date.today()) is None
@@ -413,7 +422,7 @@ def test_the_page_itself_asks_for_the_state_of_its_pictures(
     _page(client)
     own = {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}
 
-    assert client.get("/images/status", headers=own).status_code == 200
+    assert client.get(_at("/images/status"), headers=own).status_code == 200
 
 
 def test_wearing_an_outfit_marks_it_worn_today(
@@ -422,7 +431,7 @@ def test_wearing_an_outfit_marks_it_worn_today(
     _page(client)
     second = _outfits(data)[1]
 
-    response = _post(client, "/wear/2")
+    response = _post(client, _at("/wear/2"))
     page = text(_page(client, response.location))
 
     assert response.status_code == 302
@@ -436,7 +445,7 @@ def test_wearing_an_outfit_is_undone_from_its_notice(
     client: FlaskClient, items: dict[str, ClothingItem], data: Path
 ) -> None:
     _page(client)
-    worn = _page(client, _post(client, "/wear/2").location)
+    worn = _page(client, _post(client, _at("/wear/2")).location)
 
     response = _post(client, _undo(worn))
     page = text(_page(client, response.location))
@@ -454,13 +463,13 @@ def test_new_outfits_are_undone_from_their_notice_and_not_offered_again(
 ) -> None:
     _page(client)
     before = _outfits(data)
-    rerolled_page = _page(client, _post(client, "/reroll").location)
+    rerolled_page = _page(client, _post(client, _at("/reroll")).location)
     rerolled = _outfits(data)
 
     response = _post(client, _undo(rerolled_page))
     page = text(_page(client, response.location))
     undone = _outfits(data)
-    _post(client, "/reroll")
+    _post(client, _at("/reroll"))
 
     assert "Here are three new outfits. Undo" in text(rerolled_page)
     assert response.location == "/"
@@ -475,7 +484,7 @@ def test_an_outfit_recorded_as_worn_is_undone_from_its_notice(
     client: FlaskClient, items: dict[str, ClothingItem], data: Path
 ) -> None:
     chosen = [items[name].id for name in ("dress", "boots", "coat")]
-    recorded = _page(client, _post(client, "/wore", {"item": chosen}).location)
+    recorded = _page(client, _post(client, _at("/wore"), {"item": chosen}).location)
 
     _post(client, _undo(recorded))
 
@@ -483,14 +492,14 @@ def test_an_outfit_recorded_as_worn_is_undone_from_its_notice(
     assert _worn(data) is None
 
 
-@pytest.mark.parametrize("url", ["/undo/choice", "/undo/reroll"])
+@pytest.mark.parametrize("path", ["/undo/choice", "/undo/reroll"])
 def test_an_undo_with_nothing_to_undo_says_so(
-    client: FlaskClient, items: dict[str, ClothingItem], data: Path, url: str
+    client: FlaskClient, items: dict[str, ClothingItem], data: Path, path: str
 ) -> None:
     _page(client)
     before = _outfits(data)
 
-    response = _post(client, url)
+    response = _post(client, _at(path))
 
     assert "There is nothing to undo." in text(_page(client, response.location))
     assert (_outfits(data), _worn(data)) == (before, None)
@@ -502,7 +511,7 @@ def test_new_outfits_replace_the_three_shown(
     _page(client)
     before = _outfits(data)
 
-    response = _post(client, "/reroll")
+    response = _post(client, _at("/reroll"))
     page = text(_page(client, response.location))
 
     after = _outfits(data)
@@ -516,10 +525,10 @@ def test_new_outfits_are_refused_once_one_is_worn(
     client: FlaskClient, items: dict[str, ClothingItem], data: Path
 ) -> None:
     _page(client)
-    _post(client, "/wear/1")
+    _post(client, _at("/wear/1"))
     worn = _outfits(data)
 
-    response = _post(client, "/reroll")
+    response = _post(client, _at("/reroll"))
     page = text(_page(client, response.location))
 
     assert "You have worn an outfit today, so today's outfits stay as they are." in page
@@ -534,10 +543,10 @@ def test_an_outfit_that_was_not_suggested_is_recorded(
         ItemDetails("scarf", Category.ACCESSORY, 3, frozenset({DressCode.CASUAL})),
         Image(_png(9), "image/png"),
     )
-    form = text(_page(client, "/wore"))
+    form = text(_page(client, _at("/wore")))
     chosen = [items[name].id for name in ("dress", "boots", "coat")]
 
-    response = _post(client, "/wore", {"item": ["", *chosen, scarf.id, ""]})
+    response = _post(client, _at("/wore"), {"item": ["", *chosen, scarf.id, ""]})
     page = text(_page(client, response.location))
 
     assert "Shoes None boots sneakers" in form
@@ -553,7 +562,7 @@ def test_an_outfit_that_cannot_be_worn_is_refused_on_the_form(
 ) -> None:
     boots = items["boots"].id
 
-    response = _post(client, "/wore", {"item": [boots]})
+    response = _post(client, _at("/wore"), {"item": [boots]})
 
     page = response.get_data(as_text=True)
     assert response.status_code == 400
@@ -567,18 +576,18 @@ def test_an_earlier_outfit_can_still_be_worn(
 ) -> None:
     _page(client)
     first = _outfits(data)[0]
-    _post(client, "/reroll")
-    earlier = _page(client, "/earlier")
+    _post(client, _at("/reroll"))
+    earlier = _page(client, _at("/earlier"))
     hidden = re.findall(r'<input type="hidden" name="item" value="([0-9a-f]+)">', earlier)
 
-    response = _post(client, "/wore", {"item": hidden[: len(first)]})
+    response = _post(client, _at("/wore"), {"item": hidden[: len(first)]})
 
     assert ", ".join(first) in text(earlier)
     assert response.status_code == 302
     assert _worn(data) == sorted(first)
 
 
-@pytest.mark.parametrize("url", ["/wear/1", "/reroll", "/wore", "/undo/choice", "/undo/reroll"])
+@pytest.mark.parametrize("path", ["/wear/1", "/reroll", "/wore", "/undo/choice", "/undo/reroll"])
 @pytest.mark.parametrize(
     "headers",
     [{}, {"Origin": "http://attacker.example"}, {"Referer": "http://attacker.example/x"}],
@@ -587,13 +596,13 @@ def test_a_form_sent_from_another_site_is_refused(
     client: FlaskClient,
     items: dict[str, ClothingItem],
     data: Path,
-    url: str,
+    path: str,
     headers: dict[str, str],
 ) -> None:
     _page(client)
     before = _outfits(data)
 
-    response = client.post(url, data={"item": [items["dress"].id]}, headers=headers)
+    response = client.post(_at(path), data={"item": [items["dress"].id]}, headers=headers)
 
     assert response.status_code == 403
     assert (_outfits(data), _worn(data)) == (before, None)
@@ -604,7 +613,7 @@ def test_a_form_whose_page_is_named_only_by_the_referer_is_accepted(
 ) -> None:
     _page(client)
 
-    response = client.post("/wear/1", headers={"Referer": "http://localhost/?outfit=1"})
+    response = client.post(_at("/wear/1"), headers={"Referer": "http://localhost/?outfit=1"})
 
     assert response.status_code == 302
     assert _worn(data) == sorted(_outfits(data)[0])
@@ -617,7 +626,7 @@ def test_a_choice_waits_until_no_command_holds_the_folder(
     answered = threading.Event()
 
     def choose() -> None:
-        _post(client, "/wear/1")
+        _post(client, _at("/wear/1"))
         answered.set()
 
     with folder_lock(data):
@@ -693,8 +702,8 @@ def test_the_status_of_the_pictures_follows_their_renders(
     _page(client)
     keys = [outfit.key for outfit in build_app(data).day_view(date.today()).outfits]
 
-    first = client.get("/images/status").get_json()
-    second = client.get("/images/status").get_json()
+    first = client.get(_at("/images/status")).get_json()
+    second = client.get(_at("/images/status")).get_json()
     served = client.get(f"/images/{keys[0]}")
 
     assert first == dict.fromkeys(keys, "rendering")

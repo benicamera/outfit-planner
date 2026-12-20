@@ -1,33 +1,18 @@
 {% extends "base.html" %}
-{% block title %}Today{% endblock %}
+{% from "outfit.html" import art with context %}
+{% block title %}{% if view.day == today %}Today{% else %}{{ view.day|day_title(today) }}{% endif %}{% endblock %}
 {% block body %} class="feed-page"{% endblock %}
-
-{% macro art(outfit, caption=true) %}
-<div class="art" data-key="{{ outfit.key }}" data-state="{{ outfit.image.value }}" data-alt="{% if caption %}Outfit {{ outfit.number }}: {{ outfit.items|names }}{% endif %}">
-{% if outfit.image == ImageState.READY %}
-<img class="picture" src="{{ url_for('image', key=outfit.key) }}" alt="{% if caption %}Outfit {{ outfit.number }}: {{ outfit.items|names }}{% endif %}">
-{% else %}
-<div class="placeholder">
-<div class="photos">{% for item in outfit.items[:4] %}<img src="{{ url_for('photo', ref=item.photo) }}" alt="">{% endfor %}</div>
-{% if caption %}<p data-stopped="Your picture could not be drawn. Reload the page to try again.">
-{%- if outfit.image == ImageState.RENDERING %}Your picture is being drawn. It takes a few minutes.
-{%- elif not renders_images %}Pictures need a BFL API key. Set BFL_API_KEY, or save the key as bfl_api_key in your data folder.
-{%- elif outfit.image == ImageState.FAILED %}Your picture could not be drawn.
-{%- else %}Your picture has not started yet. Reload the page to try again.
-{%- endif %}</p>{% endif %}
-</div>
-{% endif %}
-</div>
-{% endmacro %}
 
 {% macro icon(path) %}<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ path }}"/></svg>{% endmacro %}
 
 {% block main %}
-{% set few = view.supply|supply_sentence %}
-<div class="today{% if few %} few-outfits{% endif %}">
+{% set on_day = view.day|when(today) %}
+{% set few = "" if past else view.supply|supply_sentence(view.day|for_day(today)) %}
+<div class="today{% if few %} few-outfits{% endif %}" data-status="{{ url_for('image_states', day=view.day) }}">
 
 <div class="day">
-<h1>{{ view.day|long_date }}</h1>
+<h1>{{ view.day|day_title(today) }}</h1>
+{% if past %}<p class="past">This day is over. You can still change what you wore.</p>{% endif %}
 <p class="weather">{{ view.weather|weather_sentence }}</p>
 {% set agenda = view.appointments|appointments_sentence %}
 {% if agenda %}<p class="agenda">{{ agenda }}</p>{% endif %}
@@ -45,9 +30,9 @@
 <h2 id="outfit-{{ outfit.number }}-title">Outfit {{ outfit.number }} of {{ view.outfits|length }}</h2>
 <ul class="items{% if outfit.worn %} worn{% endif %}">{% for item in outfit.items %}<li>{{ item.details.name }}</li>{% endfor %}</ul>
 <div class="act">
-{% if view.worn_elsewhere %}<p class="elsewhere">You wore something else today: {{ view.worn_elsewhere|names }}.</p>{% endif %}
-{% if outfit.worn %}<p class="marker"><span class="dot" aria-hidden="true"></span>Worn today</p>
-{% else %}<form method="post" action="{{ url_for('wear', number=outfit.number) }}"><button class="wear">Wear this</button></form>{% endif %}
+{% if view.worn_elsewhere %}<p class="elsewhere">You wore something else {{ on_day }}: {{ view.worn_elsewhere|names }}.</p>{% endif %}
+{% if outfit.worn %}<p class="marker"><span class="dot" aria-hidden="true"></span>Worn {{ on_day }}</p>
+{% else %}<form method="post" action="{{ url_for('wear', day=view.day, number=outfit.number) }}"><button class="wear">{% if past %}I wore this{% else %}Wear this{% endif %}</button></form>{% endif %}
 </div>
 </div>
 </section>
@@ -61,32 +46,37 @@
 <p>{{ view.weather|weather_short }}</p>
 {% if few %}<p class="few">{{ few }}</p>{% endif %}
 </div>
-<a href="{{ url_for('wardrobe') }}">Wardrobe</a>
+<div class="overlay-links">
+{% if view.day != today %}<a href="{{ url_for('day_page') }}">Today</a>{% endif %}
+<a href="{{ url_for('history') }}">History</a>
+{% if view.day == today %}<a href="{{ url_for('wardrobe') }}">Wardrobe</a>{% endif %}
+</div>
 </div>
 <div class="side">
-<form method="post" action="{{ url_for('reroll') }}"><button class="side-action"{% if not view.can_reroll %} disabled{% endif %}><span class="round">{{ icon("M20 11a8 8 0 0 0-14.5-4M4 4v4h4M4 13a8 8 0 0 0 14.5 4M20 20v-4h-4") }}</span>New outfits</button></form>
-<a class="side-action" href="{{ url_for('wore') }}"><span class="round">{{ icon("M12 5v14M5 12h14") }}</span>Wore other</a>
+{% if not past %}<form method="post" action="{{ url_for('reroll', day=view.day) }}"><button class="side-action"{% if not view.can_reroll %} disabled{% endif %}><span class="round">{{ icon("M20 11a8 8 0 0 0-14.5-4M4 4v4h4M4 13a8 8 0 0 0 14.5 4M20 20v-4h-4") }}</span>New outfits</button></form>{% endif %}
+<a class="side-action" href="{{ url_for('wore', day=view.day) }}"><span class="round">{{ icon("M12 5v14M5 12h14") }}</span>Wore other</a>
 </div>
 </div>
 
 <div class="more">
-<form method="post" action="{{ url_for('reroll') }}"><button class="text-button"{% if not view.can_reroll %} disabled{% endif %}>Show new outfits</button></form>
-{% if not view.supply.new %}<p class="hint">You have seen every outfit your wardrobe makes for today.</p>
-{% elif not view.can_reroll %}<p class="hint">New outfits are available until you wear one.</p>{% endif %}
-{% if view.earlier %}<a class="text-button" href="{{ url_for('earlier') }}">Show earlier outfits ({{ view.earlier|length }})</a>{% endif %}
-<a class="text-button" href="{{ url_for('wore') }}">I wore something else</a>
+{% if not past %}<form method="post" action="{{ url_for('reroll', day=view.day) }}"><button class="text-button"{% if not view.can_reroll %} disabled{% endif %}>Show new outfits</button></form>
+{% if not view.supply.new %}<p class="hint">You have seen every outfit your wardrobe makes {{ view.day|for_day(today) }}.</p>
+{% elif not view.can_reroll %}<p class="hint">New outfits are available until you wear one.</p>{% endif %}{% endif %}
+{% if view.earlier %}<a class="text-button" href="{{ url_for('earlier', day=view.day) }}">Show earlier outfits ({{ view.earlier|length }})</a>{% endif %}
+<a class="text-button" href="{{ url_for('wore', day=view.day) }}">I wore something else</a>
+{% if view.day == today %}<a class="text-button" href="{{ day_url(tomorrow) }}">See tomorrow's outfits</a>{% endif %}
 </div>
 
 <nav class="picker" aria-label="Outfits">
-{% if shown > 1 %}<a class="round" href="{{ url_for('today', outfit=shown - 1) }}" aria-label="Previous outfit">{{ icon("M6 15l6-6 6 6") }}</a>
+{% if shown > 1 %}<a class="round" href="{{ day_url(view.day, outfit=shown - 1) }}" aria-label="Previous outfit">{{ icon("M6 15l6-6 6 6") }}</a>
 {% else %}<span class="round off">{{ icon("M6 15l6-6 6 6") }}</span>{% endif %}
 {% for outfit in view.outfits %}
-<a class="thumb" href="{{ url_for('today', outfit=outfit.number) }}" aria-label="Show outfit {{ outfit.number }}{% if outfit.worn %}, worn today{% endif %}"{% if outfit.number == shown %} aria-current="true"{% endif %}>
+<a class="thumb" href="{{ day_url(view.day, outfit=outfit.number) }}" aria-label="Show outfit {{ outfit.number }}{% if outfit.worn %}, worn {{ on_day }}{% endif %}"{% if outfit.number == shown %} aria-current="true"{% endif %}>
 {{ art(outfit, caption=false) }}
 {% if outfit.worn %}<span class="dot" aria-hidden="true"></span>{% endif %}
 </a>
 {% endfor %}
-{% if shown < view.outfits|length %}<a class="round" href="{{ url_for('today', outfit=shown + 1) }}" aria-label="Next outfit">{{ icon("M6 9l6 6 6-6") }}</a>
+{% if shown < view.outfits|length %}<a class="round" href="{{ day_url(view.day, outfit=shown + 1) }}" aria-label="Next outfit">{{ icon("M6 9l6 6 6-6") }}</a>
 {% else %}<span class="round off">{{ icon("M6 9l6 6 6-6") }}</span>{% endif %}
 </nav>
 

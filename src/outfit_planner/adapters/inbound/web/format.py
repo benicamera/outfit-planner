@@ -4,7 +4,7 @@ them."""
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from datetime import date
+from datetime import date, timedelta
 
 from outfit_planner.application.ports import Place
 from outfit_planner.domain.context import Appointment, DailyWeather
@@ -12,6 +12,7 @@ from outfit_planner.domain.suggestion import OUTFITS_PER_ROUND
 from outfit_planner.domain.supply import WEARABLE, Supply, ToAdd
 from outfit_planner.domain.wardrobe import MAX_WARMTH, Category, ClothingItem, DressCode
 
+ONE_DAY = timedelta(days=1)
 RAIN_WORTH_SAYING = 20
 RAIN_LIKELY = 50
 NOUNS = {
@@ -30,6 +31,22 @@ def long_date(day: date) -> str:
 
 def short_date(day: date) -> str:
     return f"{day:%a} {day.day} {day:%b}"
+
+
+def day_title(day: date, today: date) -> str:
+    """The long date, with the year when it is not this year's."""
+    return long_date(day) if day.year == today.year else f"{long_date(day)} {day.year}"
+
+
+def when(day: date, today: date) -> str:
+    """The day as a sentence ends with it: today, yesterday, or on Monday 1 June."""
+    names = {today: "today", today + ONE_DAY: "tomorrow", today - ONE_DAY: "yesterday"}
+    return names.get(day) or f"on {day_title(day, today)}"
+
+
+def for_day(day: date, today: date) -> str:
+    """The day after "for": for today, for tomorrow, or for Monday 21 December."""
+    return f"for {when(day, today).removeprefix('on ')}"
 
 
 def weather_sentence(weather: DailyWeather | None) -> str:
@@ -74,16 +91,16 @@ def item_meta(item: ClothingItem) -> str:
     return " ".join(part[:1].upper() + part[1:] + "." for part in parts)
 
 
-def supply_sentence(supply: Supply) -> str:
-    """What the wardrobe makes today and what to add, when it makes fewer than three
-    outfits; empty otherwise, so the line is left out."""
+def supply_sentence(supply: Supply, for_the_day: str) -> str:
+    """What the wardrobe makes on the day, worded by `for_day`, and what to add, when it
+    makes fewer than three outfits; empty otherwise, so the line is left out."""
     if supply.outfits >= OUTFITS_PER_ROUND:
         return ""
     if supply.outfits:
         plural = "" if supply.outfits == 1 else "s"
-        parts = [f"Your wardrobe makes only {supply.outfits} outfit{plural} for today."]
+        parts = [f"Your wardrobe makes only {supply.outfits} outfit{plural} {for_the_day}."]
     else:
-        parts = ["Your wardrobe makes no outfit for today."]
+        parts = [f"Your wardrobe makes no outfit {for_the_day}."]
     if supply.in_wash:
         parts.append(f"{supply.in_wash} of your clothes {_are(supply.in_wash)} in the wash.")
     if not supply.outfits:
