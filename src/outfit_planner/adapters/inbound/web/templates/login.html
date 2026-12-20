@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block nav %}{% endblock %}
+{% block main %}
+<div class="page">
+<h1>Sign in</h1>
+<p class="lead">Give the password of this outfit planner to open it.</p>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<form class="form" method="post" action="{{ url_for('sign_in', next=request.args.get('next')) }}">
+<div class="field">
+<label for="password">Password</label>
+<input id="password" name="password" type="password" autocomplete="current-password" required autofocus aria-describedby="password-hint">
+<small id="password-hint">It is set by the variable {{ secret.variable }} or the file {{ secret.filename }} in the data folder.</small>
+</div>
+<div class="actions"><button class="button">Sign in</button></div>
+</form>
+</div>
+{% endblock %}

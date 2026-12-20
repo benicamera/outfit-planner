@@ -1,4 +1,5 @@
 import json
+import stat
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,17 @@ def test_saved_settings_load_back_equal(tmp_path: Path) -> None:
     save_settings(path, settings)
 
     assert load_settings(path) == settings
-    assert not (tmp_path / "settings.json.tmp").exists()
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_saved_settings_are_readable_by_the_user_only(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text("{}", encoding="utf-8")
+    path.chmod(0o644)
+
+    save_settings(path, Settings(location=BERLIN))
+
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 def test_saving_twice_overwrites(tmp_path: Path) -> None:

@@ -261,6 +261,7 @@ a.round:hover, button.round:hover:not(:disabled) { border-color: #000000; color:
   border: 2px solid #000000;
   border-radius: 4px;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 .form { display: flex; flex-direction: column; gap: 20px; }
 .field { display: flex; flex-direction: column; gap: 6px; }
@@ -295,6 +296,13 @@ textarea { min-height: 88px; resize: vertical; }
 .earlier-text p { font-size: 18px; }
 
 .field small, fieldset > small { color: #555555; font-size: 14px; }
+.current-photo {
+  width: 160px;
+  aspect-ratio: 1 / 1;
+  object-fit: contain;
+  background: #EBEBEB;
+  border-radius: 4px;
+}
 .wash-fields { display: flex; flex-wrap: wrap; gap: 12px 20px; }
 .wash-fields .field { flex: 1 1 12rem; }
 .wash-fields label { font-weight: 500; }

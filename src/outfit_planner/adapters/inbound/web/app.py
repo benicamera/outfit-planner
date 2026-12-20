@@ -8,18 +8,21 @@ and photos are served without it: their files are written whole and never change
 from __future__ import annotations
 
 import functools
+import hmac
+import ipaddress
 import logging
 import re
 import secrets
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, flash, redirect, render_template, request, url_for
+from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
 from werkzeug import Response
 from werkzeug.datastructures import FileStorage, MultiDict
+from werkzeug.exceptions import InternalServerError
 from werkzeug.serving import run_simple
 
 from outfit_planner.adapters.inbound.web.format import (
@@ -40,7 +43,8 @@ from outfit_planner.adapters.outbound.imaging.shrink import (
     UnusablePhoto,
     shrink,
 )
-from outfit_planner.adapters.outbound.storage.files import folder_lock
+from outfit_planner.adapters.outbound.persistence.json_files import CorruptStore
+from outfit_planner.adapters.outbound.storage.files import FolderBusy, folder_lock
 from outfit_planner.application.day_view import DayView, ImageState
 from outfit_planner.application.ports import Image, PhotoUnavailable
 from outfit_planner.application.wardrobe import WardrobeEntry, item_order
@@ -51,6 +55,7 @@ from outfit_planner.bootstrap import (
     Secret,
     build_app,
     check_calendar_url,
+    read_secret,
     secret_state,
     store_secret,
 )
@@ -68,6 +73,7 @@ from outfit_planner.domain.wardrobe import (
     MAX_WARMTH,
     MIN_WARMTH,
     Category,
+    ClothingItem,
     DressCode,
     ItemDetails,
     ItemId,
@@ -77,10 +83,21 @@ from outfit_planner.domain.wardrobe import (
 
 logger = logging.getLogger(__name__)
 
-LOOPBACK = ["localhost", "127.0.0.1", "::1"]
-"""The host names a browser on this machine uses. Requests naming any other host are refused,
-so a web page cannot reach the app through a domain name that points at this machine."""
-WILDCARDS = {"", "0.0.0.0", "::"}
+PASSWORD = Secret("OUTFIT_PLANNER_PASSWORD", "password")
+"""The password the web UI asks for. Serving on any address but this machine's needs one."""
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; object-src 'none'; "
+    "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "same-origin",
+    "X-Content-Type-Options": "nosniff",
+}
+"""Sent with every response: only the app's own files run or load, no other site frames a
+page, and only the app's own pages learn where a request came from."""
+OPEN_ENDPOINTS = {"login", "sign_in", "static"}
+"""What a browser that has not given the password may load: the sign-in page and its files."""
+LOCAL_PATH = re.compile(r"/(?!/)[\w/.?=&%-]*", re.ASCII)
+"""A page of this app to return to after signing in, never another site."""
 OTHER_SITES = {"cross-site", "same-site"}
 """Sec-Fetch-Site values of a request another site started (same-site: another port here)."""
 HASH = re.compile(r"[0-9a-f]{64}")
@@ -122,12 +139,14 @@ class FormError(Exception):
 
 @dataclass(frozen=True)
 class Filter:
-    """A way to narrow the wardrobe: by category, by being in the wash, or not at all."""
+    """A way to narrow the wardrobe: by category, by being in the wash, or not at all. The
+    retired filter shows the retired items instead of the active ones."""
 
     value: str
     label: str
     category: Category | None = None
     washing: bool = False
+    retired: bool = False
 
     def keeps(self, entry: WardrobeEntry) -> bool:
         if self.washing:
@@ -144,22 +163,33 @@ FILTERS = [
     Filter("shoes", "Shoes", Category.SHOES),
     Filter("accessory", "Accessories", Category.ACCESSORY),
     Filter("wash", "In the wash", washing=True),
+    Filter("retired", "Retired", retired=True),
 ]
 
 
-def serve(data_dir: Path, host: str, port: int) -> None:
-    """Serves the web UI until interrupted. Bound to all interfaces, it trusts any host name."""
-    trusted = None if host in WILDCARDS else [*LOOPBACK, host]
-    run_simple(host, port, create_app(data_dir, trusted), threaded=True)
+def serve(data_dir: Path, host: str, port: int, other_names: Collection[str] = ()) -> None:
+    """Serves the web UI until interrupted. Other devices can reach any address but this
+    machine's, so serving there needs the password, and the app then asks for it."""
+    password = read_secret(data_dir, PASSWORD)
+    if not password and not _loopback(host):
+        raise InvalidSettings(
+            f"other devices can reach {host}, so the app needs a password there: "
+            f"set {PASSWORD.variable} or write it to {data_dir / PASSWORD.filename}"
+        )
+    app = create_app(data_dir, [host, *other_names], password)
+    run_simple(host, port, app, threaded=True)
 
 
-def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Flask:
+def create_app(data_dir: Path, host_names: Collection[str] = (), password: str = "") -> Flask:
+    """The web UI over a data folder. It answers requests that name this machine by an IP
+    address, `localhost` or one of `host_names`, and asks for `password` unless it is empty."""
     with folder_lock(data_dir):
         app = build_app(data_dir)
     web = Flask(__name__)
     settings_file = data_dir / "settings.json"
+    known_hosts = {"localhost", *(name.lower() for name in host_names)}
     web.secret_key = secrets.token_bytes(32)
-    web.config["TRUSTED_HOSTS"] = trusted_hosts
+    web.config["SESSION_COOKIE_SAMESITE"] = "Lax"
     web.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD
     for each in (
         appointments_sentence,
@@ -176,7 +206,20 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
 
     @web.context_processor
     def shared() -> dict[str, object]:
-        return {"ImageState": ImageState, "renders_images": app.renders_images}
+        return {
+            "ImageState": ImageState,
+            "renders_images": app.renders_images,
+            "asks_password": bool(password),
+        }
+
+    @web.before_request
+    def named_host() -> None:
+        """Refuses a request that names another host, so a web page cannot reach the app
+        through a domain name that points at this machine. An IP address cannot be such a
+        name, so it is answered."""
+        name = urlsplit(f"//{request.host}").hostname or ""
+        if name not in known_hosts and not _ip_address(name):
+            abort(400)
 
     @web.before_request
     def same_origin() -> None:
@@ -191,6 +234,32 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
             source = request.headers.get("Origin") or request.headers.get("Referer") or ""
             if urlsplit(source).netloc != request.host:
                 abort(403)
+
+    @web.errorhandler(FolderBusy)
+    def busy(error: FolderBusy) -> tuple[str, int, dict[str, str]]:
+        return render_template("busy.html", again=_again()), 503, {"Retry-After": "5"}
+
+    @web.errorhandler(500)
+    def broken(error: InternalServerError) -> tuple[str, int]:
+        """An error no view expected. Flask has logged it to the terminal; a stored file that
+        cannot be read is named, so the user can deal with it."""
+        cause = error.original_exception
+        damaged = str(cause) if isinstance(cause, CorruptStore) else None
+        return render_template("error.html", damaged=damaged, again=_again()), 500
+
+    @web.before_request
+    def signed_in() -> Response | None:
+        """With a password, every page but the sign-in page asks for it first; a page that
+        was asked for opens once it is given."""
+        if not password or session.get("signed_in") or request.endpoint in OPEN_ENDPOINTS:
+            return None
+        back = request.full_path.rstrip("?") if request.method == "GET" else None
+        return redirect(url_for("login", next=back))
+
+    @web.after_request
+    def protect(response: Response) -> Response:
+        response.headers.update(SECURITY_HEADERS)
+        return response
 
     def locked[**P, R](view: Callable[P, R]) -> Callable[P, R]:
         @functools.wraps(view)
@@ -267,12 +336,17 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
     def wardrobe() -> str:
         chosen = _filter(request.args.get("type", ""))
         entries = app.wardrobe_view(app.clock.today())
+        if chosen.retired:
+            retired = sorted(app.wardrobe.retired_items(), key=item_order)
+            shown = [WardrobeEntry(item, None) for item in retired]
+        else:
+            shown = [entry for entry in entries if chosen.keeps(entry)]
         return render_template(
             "wardrobe.html",
             page="wardrobe",
             filters=FILTERS,
             chosen=chosen,
-            entries=[entry for entry in entries if chosen.keeps(entry)],
+            entries=shown,
             total=len(entries),
             washing=sum(entry.in_wash_until is not None for entry in entries),
         )
@@ -280,6 +354,31 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
     @web.get("/wardrobe/new")
     def new_item() -> str:
         return _item_form(MultiDict())
+
+    @web.get("/wardrobe/<item_id>/edit")
+    @locked
+    def edit_item(item_id: str) -> str:
+        item = _item(app, item_id)
+        return _item_form(_form_of(item.details), item=item, back=request.args.get("type", ""))
+
+    @web.post("/wardrobe/<item_id>/edit")
+    @locked
+    def revise_item(item_id: str) -> Response | tuple[str, int]:
+        """Saves the form over the item. A photo is optional here and, when one is chosen,
+        goes through the same checks as a new item's."""
+        item = _item(app, item_id)
+        upload = request.files.get("photo")
+        back = request.form.get("type", "")
+        try:
+            details = _details(request.form)
+            photo = _photo(upload) if upload and upload.filename else None
+            revised = app.revise_item(item.id, details, photo)
+        except FormError as error:
+            return _item_form(request.form, str(error), item, back), 400
+        except DomainError as error:
+            return _item_form(request.form, _refusal(error), item, back), 400
+        flash(f"Saved {revised.details.name}.")
+        return redirect(_back_to_wardrobe())
 
     @web.post("/wardrobe/add")
     @locked
@@ -304,6 +403,17 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
             flash(_refusal(error))
         else:
             flash(f"Retired {retired.details.name}. Past days still show it.")
+        return redirect(_back_to_wardrobe())
+
+    @web.post("/wardrobe/<item_id>/restore")
+    @locked
+    def restore(item_id: str) -> Response:
+        try:
+            restored = app.unretire_item(_item_id(item_id))
+        except DomainError as error:
+            flash(_refusal(error))
+        else:
+            flash(f"Restored {restored.details.name}. It can be suggested again.")
         return redirect(_back_to_wardrobe())
 
     @web.post("/wardrobe/<item_id>/wash")
@@ -350,6 +460,28 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
         flash("Saved your settings. Today's outfits keep the settings they were curated with.")
         return redirect(url_for("settings"))
 
+    @web.get("/login")
+    def login() -> Response | str:
+        if not password or session.get("signed_in"):
+            return redirect(_local(request.args.get("next", "")))
+        return render_template("login.html", page="login", secret=PASSWORD)
+
+    @web.post("/login")
+    def sign_in() -> Response | tuple[str, int]:
+        given = request.form.get("password", "").encode()
+        if not hmac.compare_digest(given, password.encode()):
+            error = "That is not the password."
+            return render_template("login.html", page="login", secret=PASSWORD, error=error), 403
+        session.clear()
+        session["signed_in"] = True
+        session.permanent = True
+        return redirect(_local(request.args.get("next", "")))
+
+    @web.post("/logout")
+    def sign_out() -> Response:
+        session.clear()
+        return redirect(url_for("login"))
+
     @web.get("/images/status")
     @locked
     def image_states() -> dict[str, str]:
@@ -381,6 +513,28 @@ def create_app(data_dir: Path, trusted_hosts: list[str] | None = LOOPBACK) -> Fl
     return web
 
 
+def _loopback(host: str) -> bool:
+    """Whether only this machine can reach the address."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _ip_address(name: str) -> bool:
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
+def _local(target: str) -> str:
+    return target if LOCAL_PATH.fullmatch(target) else url_for("today")
+
+
 def _followed_link() -> bool:
     """Whether the request opens a page in a tab, as following a link does, and not a
     picture, script, form or frame that another page loads without the user seeing it."""
@@ -390,6 +544,11 @@ def _followed_link() -> bool:
         and headers.get("Sec-Fetch-Mode") == "navigate"
         and headers.get("Sec-Fetch-Dest") == "document"
     )
+
+
+def _again() -> str | None:
+    """Where to try a refused request again: the same page, or nowhere for a form sent."""
+    return request.full_path.removesuffix("?") if request.method == "GET" else None
 
 
 def _start_renders(app: App, day: date) -> None:
@@ -454,17 +613,51 @@ def _item_id(text: str) -> ItemId:
     return ItemId(text)
 
 
-def _item_form(form: MultiDict[str, str], error: str | None = None) -> str:
+def _item(app: App, text: str) -> ClothingItem:
+    """The item a page's address names, retired or not; any other address is not found."""
+    try:
+        [item] = app.wardrobe.get_many([_item_id(text)])
+    except ItemNotFound:
+        abort(404)
+    return item
+
+
+def _item_form(
+    form: MultiDict[str, str],
+    error: str | None = None,
+    item: ClothingItem | None = None,
+    back: str = "",
+) -> str:
+    """The form to add an item or, given `item`, to edit it. `back` is the wardrobe filter
+    the page returns to."""
     return render_template(
-        "new_item.html",
+        "item.html",
         page="wardrobe",
         form=form,
         error=error,
+        item=item,
+        back=_filter(back).value,
         categories=list(Category),
         warmths=range(MIN_WARMTH, MAX_WARMTH + 1),
         dress_codes=list(DressCode),
         accept=",".join(sorted(READABLE)),
     )
+
+
+def _form_of(details: ItemDetails) -> MultiDict[str, str]:
+    """The item form filled in with the item's details, as `_details` reads it back."""
+    fields = [
+        ("name", details.name),
+        ("category", details.category.value),
+        ("warmth", str(details.warmth)),
+        *(("dress_code", code.name.lower()) for code in sorted(details.dress_codes)),
+        ("colors", ", ".join(details.colors)),
+        ("description", details.description),
+        *([("waterproof", "on")] if details.waterproof else []),
+    ]
+    if details.wash is not None:
+        fields += [("wash_wears", str(details.wash.wears)), ("wash_days", str(details.wash.days))]
+    return MultiDict(fields)
 
 
 def _details(form: MultiDict[str, str]) -> ItemDetails:
@@ -520,5 +713,4 @@ def _immutable(image: Image) -> Response:
     """Images and photos are named by a hash of what they show, so a browser keeps them."""
     response = Response(image.data, mimetype=image.media_type)
     response.headers["Cache-Control"] = IMMUTABLE
-    response.headers["X-Content-Type-Options"] = "nosniff"
     return response

@@ -32,6 +32,9 @@ class InMemoryWardrobe:
     def active_items(self) -> list[ClothingItem]:
         return [item for item in self.items.values() if not item.retired]
 
+    def retired_items(self) -> list[ClothingItem]:
+        return [item for item in self.items.values() if item.retired]
+
     def get_many(self, ids: Collection[ItemId]) -> list[ClothingItem]:
         missing = [item_id for item_id in ids if item_id not in self.items]
         if missing:
