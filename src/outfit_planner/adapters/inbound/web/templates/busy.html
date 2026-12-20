@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Busy{% endblock %}
+{% block main %}
+<div class="empty">
+<h1>Busy for a moment</h1>
+<p>Outfit planner is busy with another task, such as a scheduled render, so nothing was changed. Try again in a moment.</p>
+{% if again %}<p><a class="button" href="{{ again }}">Try again</a></p>{% endif %}
+</div>
+{% endblock %}

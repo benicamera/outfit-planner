@@ -10,6 +10,8 @@ import pytest
 
 from outfit_planner.adapters.inbound.cli.main import main
 from outfit_planner.adapters.outbound.imaging.shrink import STORED_MAX_PIXELS
+from outfit_planner.adapters.outbound.storage import files
+from outfit_planner.adapters.outbound.storage.files import folder_lock
 from tests.adapters.fake_bfl import API_KEY, FakeBfl, running
 from tests.adapters.fake_feed import FakeFeed, calendar
 from tests.adapters.fake_feed import running as serving_feed
@@ -288,6 +290,31 @@ def test_a_damaged_data_folder_is_an_error_not_a_crash(
 
     assert (result.code, result.out) == (1, "")
     assert result.err.startswith("error: ")
+
+
+def test_an_empty_earlier_day_does_not_stop_today(
+    cli: Cli, ids: dict[str, str], tmp_path: Path
+) -> None:
+    (tmp_path / "data" / "days").mkdir()
+    (tmp_path / "data" / "days" / "2020-01-05.json").write_bytes(b"")
+
+    result = cli("today", "--date", DAY)
+
+    assert result.code == 0
+    assert len(result.outfits) == 3
+
+
+def test_a_command_gives_up_while_another_holds_the_data_folder(
+    cli: Cli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(files, "LOCK_TIMEOUT_S", 0.2)
+
+    with folder_lock(tmp_path / "data"):
+        result = cli("items")
+
+    assert (result.code, result.out) == (1, "")
+    assert result.err.startswith("error: ")
+    assert "try again" in result.err
 
 
 def test_a_name_that_is_not_valid_text_is_refused_before_anything_is_stored(

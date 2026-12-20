@@ -7,8 +7,9 @@ import mimetypes
 import os
 import sys
 import tempfile
+import time
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 if sys.platform == "win32":
@@ -21,36 +22,78 @@ from outfit_planner.domain.outfit import OutfitKey
 from outfit_planner.domain.wardrobe import PhotoRef
 
 UNKNOWN_MEDIA_TYPE = "application/octet-stream"
+LOCK_TIMEOUT_S = 15.0
+"""How long a command or a web request waits for another to let go of the data folder."""
+LOCK_RETRY_S = 0.1
+
+
+class FolderBusy(Exception):
+    """Another command or web request held the data folder for longer than `LOCK_TIMEOUT_S`."""
 
 
 def write_atomically(path: Path, data: bytes) -> None:
-    """Writes a temporary file first and moves it into place, so a crash never leaves half
-    a file. Each write has its own temporary file, so two writers never share one. Its name
-    starts with a dot and ends in `.tmp`, so no pattern for real files matches it."""
+    """Writes a temporary file, flushes it to the disk and moves it into place, so neither a
+    crash nor a power cut leaves half a file. Each write has its own temporary file, so two
+    writers never share one. Its name starts with a dot and ends in `.tmp`, so no pattern for
+    real files matches it. The file is readable by the user only."""
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     temporary = Path(name)
     try:
         with os.fdopen(handle, "wb") as file:
             file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
         temporary.replace(path)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+    _sync_folder(path.parent)
+
+
+def _sync_folder(directory: Path) -> None:
+    """Flushes the folder's entries to the disk, so a file just moved into it stays there
+    after a power cut. Windows cannot open a folder for this, and some network file systems
+    refuse it; the file itself is on the disk either way."""
+    if sys.platform == "win32":
+        return
+    with suppress(OSError):
+        descriptor = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
 
 
 @contextmanager
 def folder_lock(directory: Path) -> Generator[None]:
     """Holds an exclusive lock on the folder while the block runs, so a whole command reads
-    and writes its files alone. The system drops the lock if the process dies."""
+    and writes its files alone. The system drops the lock if the process dies. While another
+    holds it, this tries again until `LOCK_TIMEOUT_S` has passed, then raises `FolderBusy`."""
     directory.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + LOCK_TIMEOUT_S
     with open(directory / ".lock", "a+b") as handle:
-        if sys.platform == "win32":
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+        while not _try_lock(handle.fileno()):
+            if time.monotonic() >= deadline:
+                raise FolderBusy(
+                    f"{directory} is in use by another outfit-planner command or the web UI;"
+                    " try again in a moment"
+                )
+            time.sleep(LOCK_RETRY_S)
         yield
+
+
+def _try_lock(descriptor: int) -> bool:
+    """Takes the lock if it is free, without waiting."""
+    try:
+        if sys.platform == "win32":
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, PermissionError):
+        return False
+    return True
 
 
 class FilePhotoStore:
