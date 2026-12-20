@@ -70,7 +70,7 @@ def test_requests_that_name_this_machine_by_address_or_localhost_are_answered(
 ) -> None:
     client = create_app(data).test_client()
 
-    assert client.get("/", headers={"Host": host}).status_code == 200
+    assert client.get("/wardrobe", headers={"Host": host}).status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -86,8 +86,8 @@ def test_requests_that_name_another_host_are_refused(data: Path, host: str) -> N
 def test_a_host_name_the_app_was_given_is_answered(data: Path) -> None:
     client = create_app(data, ["pi.local"]).test_client()
 
-    assert client.get("/", headers={"Host": "Pi.Local:8000"}).status_code == 200
-    assert client.get("/", headers={"Host": "other.local:8000"}).status_code == 400
+    assert client.get("/wardrobe", headers={"Host": "Pi.Local:8000"}).status_code == 200
+    assert client.get("/wardrobe", headers={"Host": "other.local:8000"}).status_code == 400
 
 
 @pytest.mark.parametrize(
@@ -111,7 +111,7 @@ def test_every_response_lets_only_the_app_load_its_parts_and_no_site_frame_it(
 def test_without_a_password_the_app_opens_without_signing_in(data: Path) -> None:
     client = create_app(data).test_client()
 
-    assert client.get("/").status_code == 200
+    assert client.get("/wardrobe").status_code == 200
     assert client.get("/login").location == "/"
     assert "Sign out" not in client.get("/settings").get_data(as_text=True)
 

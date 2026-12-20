@@ -23,6 +23,7 @@ from outfit_planner.adapters.inbound.web.format import long_date, short_date
 from outfit_planner.adapters.outbound.storage.files import folder_lock
 from outfit_planner.application.ports import Image
 from outfit_planner.bootstrap import build_app
+from outfit_planner.config import Settings, save_settings
 from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode, ItemDetails
 from tests.adapters.fake_bfl import API_KEY, FakeBfl, running
 
@@ -65,8 +66,12 @@ def text(html: str) -> str:
 
 @pytest.fixture
 def data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A data folder that has been set up: it has settings, the defaults."""
     monkeypatch.delenv("BFL_API_KEY", raising=False)
-    return tmp_path / "data"
+    folder = tmp_path / "data"
+    folder.mkdir()
+    save_settings(folder / "settings.json", Settings())
+    return folder
 
 
 @pytest.fixture
@@ -149,7 +154,14 @@ def test_the_outfit_asked_for_is_the_one_shown_on_a_wide_screen(
     assert current.findall(nonsense) == ["1"]
 
 
-def test_a_wardrobe_too_small_for_three_outfits_says_what_to_add(client: FlaskClient) -> None:
+def test_a_wardrobe_too_small_for_three_outfits_says_what_to_add(
+    client: FlaskClient, data: Path
+) -> None:
+    build_app(data).add_item(
+        ItemDetails("tee", Category.TOP, 1, frozenset({DressCode.CASUAL})),
+        Image(_png(0), "image/png"),
+    )
+
     page = text(_page(client))
 
     assert "Not enough clothes yet" in page
@@ -644,5 +656,5 @@ def test_serve_answers_on_this_machine_and_leaves_the_folder_unlocked(data: Path
         server.terminate()
         server.wait(timeout=10)
 
-    assert "Not enough clothes yet" in text(page)
+    assert "Add your clothes" in text(page)
     assert (items.returncode, items.stdout) == (0, "no items\n")

@@ -24,7 +24,12 @@ from outfit_planner.adapters.outbound.storage.files import (
     FilePhotoStore,
     FileUserPhoto,
 )
-from outfit_planner.adapters.outbound.weather.open_meteo import NoWeather, OpenMeteoWeather
+from outfit_planner.adapters.outbound.weather.open_meteo import (
+    PLACES_URL,
+    NoWeather,
+    OpenMeteoPlaces,
+    OpenMeteoWeather,
+)
 from outfit_planner.application.curate_day import CurateDay
 from outfit_planner.application.day_view import GetDayView
 from outfit_planner.application.ports import (
@@ -32,6 +37,7 @@ from outfit_planner.application.ports import (
     Clock,
     ItemPhotoStore,
     OutfitImageGenerator,
+    PlaceFinder,
     RenderJobs,
     SuggestionRepository,
     WardrobeRepository,
@@ -60,6 +66,8 @@ API_KEY_VARIABLE = "BFL_API_KEY"
 API_KEY_FILE = "bfl_api_key"
 CALENDAR_URL_VARIABLE = "OUTFIT_PLANNER_CALENDAR_URL"
 CALENDAR_URL_FILE = "calendar_url"
+PLACES_URL_VARIABLE = "OUTFIT_PLANNER_GEOCODING_URL"
+"""Sends the city search to another Open-Meteo geocoding server, such as a local stand-in."""
 
 
 @dataclass(frozen=True)
@@ -106,6 +114,7 @@ class App:
     wardrobe: WardrobeRepository
     suggestions: SuggestionRepository
     weather: WeatherProvider
+    places: PlaceFinder
     clock: Clock
 
 
@@ -160,6 +169,7 @@ def build_app(data_dir: Path) -> App:
         wardrobe=wardrobe,
         suggestions=suggestions,
         weather=weather,
+        places=OpenMeteoPlaces(os.environ.get(PLACES_URL_VARIABLE) or PLACES_URL),
         clock=SystemClock(None if location is None else location.timezone),
     )
 
