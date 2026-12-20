@@ -739,7 +739,7 @@ def test_saving_the_edit_page_unchanged_changes_nothing(
     [
         (
             {"photo": (io.BytesIO(b"avif"), "shirt.avif", "image/avif")},
-            "The photo must be a BMP, JPEG, PNG, TIFF or WEBP image.",
+            "The photo is not a BMP, JPEG, PNG, TIFF or WEBP image.",
         ),
         ({"dress_code": None}, "An item must suit at least one dress code."),
         ({"warmth": "9"}, "Warmth must be 1 to 5, got 9."),
