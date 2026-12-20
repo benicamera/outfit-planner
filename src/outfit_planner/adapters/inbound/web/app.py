@@ -351,7 +351,6 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
 
         return run
 
-
     def save_place(form: Mapping[str, str]) -> str:
         """Saves the place a search result names as where the user is, keeping every other
         setting, and rebuilds the app on it. Returns the place's name. Raises
@@ -362,7 +361,6 @@ def create_app(data_dir: Path, host_names: Collection[str] = (), password: str =
             save_settings(settings_file, replace(_current(settings_file), location=location))
             app = build_app(data_dir)
         return form.get("label", "").strip() or location.timezone
-
 
     @web.get("/", defaults={"day": None})
     @web.get("/day/<date:day>")
