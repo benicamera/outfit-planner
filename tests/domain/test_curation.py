@@ -1,3 +1,5 @@
+import random
+import time
 from collections import Counter
 from datetime import timedelta
 
@@ -14,7 +16,7 @@ from outfit_planner.domain.curation import (
 from outfit_planner.domain.errors import InvalidSettings
 from outfit_planner.domain.outfit import Outfit
 from outfit_planner.domain.suggestion import DailySuggestion
-from outfit_planner.domain.wardrobe import Category, DressCode, ItemId, WashCycle
+from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode, ItemId, WashCycle
 from tests.builders import DAY, appointment, context, ids, item, wardrobe, weather
 
 A = ids("tee", "jeans", "sneakers")
@@ -233,3 +235,87 @@ def test_same_context_gives_the_same_candidates() -> None:
     ctx = context(weather=weather(3, 9, rain=60), history=[worn_day(3, A, [A, B, C])])
 
     assert ranked(ctx) == ranked(ctx)
+
+
+def many(category: Category, count: int, warmth: int = 3) -> list[ClothingItem]:
+    return [item(f"{category.value}-{n:02}", category, warmth) for n in range(count)]
+
+
+def test_a_large_wardrobe_keeps_the_outfit_worn_most() -> None:
+    items = [*many(Category.TOP, 30), *many(Category.BOTTOM, 20), *many(Category.SHOES, 10)]
+    favourite = ids("top-29", "bottom-19", "shoes-09")
+    others = [ids(f"top-{n:02}", f"bottom-{n:02}", f"shoes-{n:02}") for n in range(9)]
+    history = [worn_day(n, favourite, [A, B, C]) for n in range(1, 6)] + [
+        worn_day(n, outfit, [A, B, C]) for n, outfit in enumerate(others, 6)
+    ]
+
+    assert favourite in ranked(context(items, history=history))
+
+
+def test_a_large_wardrobe_keeps_the_best_outfit_when_it_needs_an_item_never_worn() -> None:
+    items = [*many(Category.TOP, 12), *many(Category.BOTTOM, 2), *many(Category.SHOES, 2)]
+    worn = [ids(f"top-{n:02}", "bottom-00", "shoes-00") for n in range(11)]
+    history = [worn_day(n, outfit, [A, B, C]) for n, outfit in enumerate(worn, 1)]
+    taste = Taste.learn(history, CurationSettings())
+
+    for n in range(10):
+        candidates = ranked(context(items, history=history, day=DAY + timedelta(days=n)))
+        best = max(candidates, key=lambda outfit: taste.score(Outfit(outfit)))
+        assert best == ids("top-11", "bottom-00", "shoes-00")
+
+
+def test_a_large_wardrobe_still_offers_an_item_never_worn() -> None:
+    items = [*many(Category.TOP, 6), *many(Category.BOTTOM, 2), *many(Category.SHOES, 2)]
+    worn = [ids(f"top-{n:02}", "bottom-00", "shoes-00") for n in range(5)]
+    history = [worn_day(n, outfit, [A, B, C]) for n, outfit in enumerate(worn * 2, 1)]
+
+    offered = {
+        item_id
+        for n in range(30)
+        for outfit in first_three(context(items, history=history, day=DAY + timedelta(days=n)))
+        for item_id in outfit
+    }
+
+    assert "top-05" in offered
+
+
+def test_a_large_wardrobe_keeps_the_only_coat_warm_enough_for_a_cold_day() -> None:
+    jackets = many(Category.OUTERWEAR, 8, warmth=1)
+    coat = item("coat", Category.OUTERWEAR, warmth=5)
+    items = [*many(Category.TOP, 2), *many(Category.BOTTOM, 2), *many(Category.SHOES, 2)]
+    worn = [ids("top-00", "bottom-00", "shoes-00", jacket.id) for jacket in jackets]
+    history = [worn_day(n, outfit, [A, B, C]) for n, outfit in enumerate(worn, 1)]
+
+    candidates = ranked(context([*items, *jackets, coat], weather(-10, -4), history=history))
+
+    assert candidates
+    assert all("coat" in outfit for outfit in candidates)
+
+
+def test_a_wardrobe_of_250_items_is_curated_within_a_second() -> None:
+    draw = random.Random(1)
+    sizes = {
+        Category.TOP: 70,
+        Category.BOTTOM: 40,
+        Category.ONE_PIECE: 25,
+        Category.SHOES: 30,
+        Category.OUTERWEAR: 25,
+        Category.ACCESSORY: 60,
+    }
+    items = [
+        item(f"{category.value}-{n:02}", category, warmth=draw.randint(1, 5))
+        for category, count in sizes.items()
+        for n in range(count)
+    ]
+    worn = [Category.TOP, Category.BOTTOM, Category.SHOES, Category.OUTERWEAR]
+    history = [
+        worn_day(n, ids(*(f"{c.value}-{draw.randrange(sizes[c]):02}" for c in worn)), [A, B, C])
+        for n in range(1, 101)
+    ]
+    ctx = context(items, weather(12, 18), history=history)
+
+    start = time.perf_counter()
+    candidates = first_three(ctx)
+
+    assert time.perf_counter() - start < 1
+    assert len(set(candidates)) == 3
