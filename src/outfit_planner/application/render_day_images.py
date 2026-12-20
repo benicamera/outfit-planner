@@ -2,15 +2,21 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 
 from outfit_planner.application.ports import (
+    Clock,
+    FailureReason,
     Image,
     ImageGenerationFailed,
     ImageStore,
     ItemPhotoStore,
     OutfitImageGenerator,
-    RenderJobs,
+    PhotoUnavailable,
+    RenderFailed,
+    Rendering,
+    Renders,
+    RenderState,
     SuggestionRepository,
     UserPhotoStore,
     WardrobeRepository,
@@ -22,6 +28,9 @@ from outfit_planner.domain.outfit import Outfit, OutfitKey, outfit_key
 from outfit_planner.domain.wardrobe import ClothingItem, DressCode
 
 logger = logging.getLogger(__name__)
+
+FAILURES_KEPT = timedelta(days=1)
+"""How long a failed render is remembered, so the record of renders stays small."""
 
 
 @dataclass(frozen=True)
@@ -74,44 +83,61 @@ class PlanDayRenders:
 
 @dataclass(frozen=True)
 class Started:
-    """What `RenderDayImages` did: renders started, and why others did not start."""
+    """What `RenderDayImages` did: how many renders started, and how the others failed."""
 
     started: int
-    failures: list[str]
+    failures: list[RenderFailed]
 
 
 @dataclass(frozen=True)
 class RenderDayImages:
     """Starts rendering each outfit of the day's current round that has no image and no
-    render under way. It returns at once; `CollectImages` stores the images later."""
+    render under way, a failed one included. It returns at once; `CollectImages` stores the
+    images later. An outfit that cannot start is recorded as failed, and the others still
+    start."""
 
     plan: PlanDayRenders
     photos: ItemPhotoStore
     generator: OutfitImageGenerator
     images: ImageStore
-    jobs: RenderJobs
+    renders: Renders
+    clock: Clock
 
     def __call__(self, day: date) -> Started:
-        renders = self.plan(day)
-        pending = self.jobs.pending()
+        planned = self.plan(day)
+        states = self.renders.all()
         started = 0
-        failures: list[str] = []
-        for render in renders.outfits:
-            if render.key in pending or self.images.get(render.key) is not None:
+        failures: list[RenderFailed] = []
+        for render in planned.outfits:
+            under_way = isinstance(states.get(render.key), Rendering)
+            if under_way or self.images.get(render.key) is not None:
                 continue
-            references = [(item, self.photos.get(item.photo)) for item in render.items]
-            try:
-                job = self.generator.start(references, renders.occasion, renders.person)
-            except ImageGenerationFailed as error:
+            state = self._start(render, planned)
+            self.renders.put(render.key, state)
+            if isinstance(state, Rendering):
+                started += 1
+            else:
                 names = ", ".join(
                     item.details.name for item in sorted(render.items, key=item_order)
                 )
-                logger.warning("rendering %s did not start: %s", names, error)
-                failures.append(str(error))
-                continue
-            self.jobs.put(render.key, job)
-            started += 1
+                logger.warning("rendering %s did not start: %s", names, state.detail)
+                failures.append(state)
         return Started(started, failures)
+
+    def _start(self, render: OutfitRender, planned: DayRenders) -> RenderState:
+        now = self.clock.now()
+        references: list[tuple[ClothingItem, Image]] = []
+        for item in render.items:
+            try:
+                references.append((item, self.photos.get(item.photo)))
+            except PhotoUnavailable:
+                detail = f"the photo of {item.details.name} cannot be read"
+                return RenderFailed(FailureReason.PHOTO_UNAVAILABLE, detail, now)
+        try:
+            job = self.generator.start(references, planned.occasion, planned.person)
+        except ImageGenerationFailed as error:
+            return RenderFailed(FailureReason.NOT_STARTED, str(error), now)
+        return Rendering(job, now)
 
 
 @dataclass(frozen=True)
@@ -124,30 +150,47 @@ class Collected:
 @dataclass(frozen=True)
 class CollectImages:
     """Asks once about every render under way and stores the images that are ready. A render
-    that ended without an image is dropped, so the next `RenderDayImages` starts it again.
-    With nothing under way it does nothing, so a scheduler can run it every minute."""
+    that ended without an image, or is still not done after `timeout`, is recorded as failed,
+    so the next `RenderDayImages` starts it again. A failure is forgotten after
+    `FAILURES_KEPT`. With nothing under way it asks nothing, so a scheduler can run it every
+    minute."""
 
     generator: OutfitImageGenerator
     images: ImageStore
-    jobs: RenderJobs
+    renders: Renders
+    clock: Clock
+    timeout: timedelta
 
     def __call__(self) -> Collected:
+        now = self.clock.now()
         stored = failed = pending = 0
-        for key, job in self.jobs.pending().items():
-            try:
-                image = self.generator.check(job)
-            except ImageGenerationFailed as error:
-                logger.warning("rendering an outfit failed, started again later: %s", error)
-                self.jobs.remove(key)
-                failed += 1
+        for key, state in self.renders.all().items():
+            if isinstance(state, RenderFailed):
+                if now - state.at >= FAILURES_KEPT:
+                    self.renders.remove(key)
                 continue
-            if image is None:
-                pending += 1
-                continue
-            self.images.put(key, image)
-            self.jobs.remove(key)
-            stored += 1
+            match self._check(state, now):
+                case Image() as image:
+                    self.images.put(key, image)
+                    self.renders.remove(key)
+                    stored += 1
+                case RenderFailed() as failure:
+                    logger.warning("rendering an outfit failed: %s", failure.detail)
+                    self.renders.put(key, failure)
+                    failed += 1
+                case None:
+                    pending += 1
         return Collected(stored, failed, pending)
+
+    def _check(self, render: Rendering, now: datetime) -> Image | RenderFailed | None:
+        try:
+            image = self.generator.check(render.job)
+        except ImageGenerationFailed as error:
+            return RenderFailed(FailureReason.NO_IMAGE, str(error), now)
+        if image is None and now - render.started >= self.timeout:
+            minutes = round(self.timeout / timedelta(minutes=1))
+            return RenderFailed(FailureReason.TIMED_OUT, f"no image after {minutes} minutes", now)
+        return image
 
 
 @dataclass(frozen=True)

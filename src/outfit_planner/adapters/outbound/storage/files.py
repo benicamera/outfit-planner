@@ -17,7 +17,7 @@ if sys.platform == "win32":
 else:
     import fcntl
 
-from outfit_planner.application.ports import Image
+from outfit_planner.application.ports import Image, PhotoUnavailable
 from outfit_planner.domain.outfit import OutfitKey
 from outfit_planner.domain.wardrobe import PhotoRef
 
@@ -114,9 +114,13 @@ class FilePhotoStore:
     def get(self, ref: PhotoRef) -> Image:
         found = sorted(self.directory.glob(f"{ref}.*"))
         if not found:
-            raise FileNotFoundError(f"no photo {ref} in {self.directory}")
+            raise PhotoUnavailable(f"no photo {ref} in {self.directory}")
+        try:
+            data = found[0].read_bytes()
+        except OSError as error:
+            raise PhotoUnavailable(f"cannot read {found[0]}: {error.strerror}") from error
         media_type, _ = mimetypes.guess_type(found[0].name)
-        return Image(found[0].read_bytes(), media_type or UNKNOWN_MEDIA_TYPE)
+        return Image(data, media_type or UNKNOWN_MEDIA_TYPE)
 
 
 class FileUserPhoto:

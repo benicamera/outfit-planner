@@ -1,4 +1,5 @@
 import stat
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -7,9 +8,11 @@ from werkzeug.test import TestResponse
 
 from outfit_planner.adapters.inbound.web.app import create_app
 from outfit_planner.adapters.inbound.web.settings_form import raw_of, values_of
+from outfit_planner.adapters.outbound.imaging.bfl_flux import BflSettings
 from outfit_planner.config import Location, Settings, load_settings, parse_settings
 from outfit_planner.domain.curation import CurationSettings
 from outfit_planner.domain.wardrobe import DressCode
+from tests.adapters.fake_bfl import API_KEY, FakeBfl, reply, running
 
 SAME_SITE = {"Origin": "http://localhost"}
 FEED = "https://calendar.example/private-3f9a1c/basic.ics"
@@ -19,6 +22,7 @@ KEY = "bfl-secret-key-123"
 @pytest.fixture
 def data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("BFL_API_KEY", raising=False)
+    monkeypatch.setenv("no_proxy", "*")
     monkeypatch.delenv("OUTFIT_PLANNER_CALENDAR_URL", raising=False)
     return tmp_path / "data"
 
@@ -26,6 +30,12 @@ def data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def client(data: Path) -> FlaskClient:
     return create_app(data).test_client()
+
+
+@pytest.fixture
+def bfl() -> Iterator[FakeBfl]:
+    with running() as fake:
+        yield fake
 
 
 def _page(client: FlaskClient) -> str:
@@ -48,6 +58,7 @@ def test_the_form_reads_back_the_settings_it_shows() -> None:
             dress_code_keywords={DressCode.FORMAL: ("gala",)},
         ),
         location=Location(52.52, 13.41, "Europe/Berlin"),
+        imaging=BflSettings(render_timeout_min=45),
     )
 
     for settings in (Settings(), custom):
@@ -87,10 +98,20 @@ def test_a_refused_form_saves_nothing_and_keeps_what_was_typed(
     assert not (data / "settings.json").exists()
 
 
-def test_a_secret_is_saved_for_the_user_only_and_never_shown(
+def test_a_render_timeout_out_of_range_is_refused_by_its_label(
     client: FlaskClient, data: Path
 ) -> None:
-    response = _save(client, bfl_api_key=KEY, calendar_url=FEED)
+    response = _save(client, imaging__render_timeout_min="0")
+
+    assert response.status_code == 400
+    assert "Render timeout (min) must be 1 to 1440." in response.get_data(as_text=True)
+    assert not (data / "settings.json").exists()
+
+
+def test_a_secret_is_saved_for_the_user_only_and_never_shown(
+    client: FlaskClient, data: Path, bfl: FakeBfl
+) -> None:
+    response = _save(client, bfl_api_key=KEY, calendar_url=FEED, imaging__endpoint=bfl.base_url)
 
     assert response.status_code == 302
     assert (data / "bfl_api_key").read_text().strip() == KEY
@@ -103,15 +124,62 @@ def test_a_secret_is_saved_for_the_user_only_and_never_shown(
 
 
 def test_an_empty_secret_keeps_the_saved_one_and_remove_deletes_it(
-    client: FlaskClient, data: Path
+    client: FlaskClient, data: Path, bfl: FakeBfl
 ) -> None:
-    _save(client, bfl_api_key=KEY)
+    _save(client, bfl_api_key=KEY, imaging__endpoint=bfl.base_url)
 
     _save(client, bfl_api_key="")
     assert (data / "bfl_api_key").read_text().strip() == KEY
 
     _save(client, **{"bfl_api_key__remove": "on"})
     assert not (data / "bfl_api_key").exists()
+
+
+def test_a_typed_key_is_checked_with_bfl_without_spending_credits(
+    client: FlaskClient, bfl: FakeBfl
+) -> None:
+    response = _save(client, bfl_api_key=API_KEY, imaging__endpoint=bfl.base_url)
+
+    page = client.get(response.location).get_data(as_text=True)
+    assert "Saved your settings." in page
+    assert "BFL accepted the API key. The account has 1,234.50 credits." in page
+    assert bfl.submitted == []
+
+
+def test_a_refused_key_is_still_saved_and_the_page_says_bfl_refused_it(
+    client: FlaskClient, data: Path, bfl: FakeBfl
+) -> None:
+    response = _save(client, bfl_api_key=KEY, imaging__endpoint=bfl.base_url)
+
+    page = client.get(response.location).get_data(as_text=True)
+    assert "Saved your settings." in page
+    assert "BFL refused the API key" in page
+    assert (data / "bfl_api_key").read_text().strip() == KEY
+    assert KEY not in page
+
+
+def test_a_key_bfl_cannot_check_is_still_saved_and_the_page_says_so(
+    client: FlaskClient, data: Path, bfl: FakeBfl
+) -> None:
+    bfl.credits_reply = reply(503, {"detail": "Service Unavailable"})
+
+    response = _save(client, bfl_api_key=API_KEY, imaging__endpoint=bfl.base_url)
+
+    page = client.get(response.location).get_data(as_text=True)
+    assert "The API key could not be checked: BFL answered 503" in page
+    assert (data / "bfl_api_key").read_text().strip() == API_KEY
+
+
+def test_a_save_without_a_new_key_does_not_ask_bfl(
+    client: FlaskClient, data: Path, bfl: FakeBfl
+) -> None:
+    (data / "bfl_api_key").write_text(API_KEY)
+
+    response = _save(client, curation__rain_probability="30", imaging__endpoint=bfl.base_url)
+
+    page = client.get(response.location).get_data(as_text=True)
+    assert "Saved your settings." in page
+    assert bfl.credit_requests == 0
 
 
 def test_a_calendar_url_that_would_stop_the_app_is_refused_without_naming_it(

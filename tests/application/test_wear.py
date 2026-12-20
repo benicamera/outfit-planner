@@ -1,8 +1,8 @@
 import pytest
 
 from outfit_planner.application.curate_day import CurateDay
-from outfit_planner.application.wear import ChooseOutfit, RecordWornOutfit
-from outfit_planner.domain.errors import DayNotFound, InvalidOutfit, ItemNotFound
+from outfit_planner.application.wear import ChooseOutfit, RecordWornOutfit, UndoChoice
+from outfit_planner.domain.errors import DayNotFound, InvalidOutfit, ItemNotFound, NothingToUndo
 from outfit_planner.domain.outfit import Outfit
 from outfit_planner.domain.wardrobe import ItemId
 from tests.builders import DAY, ids, wardrobe
@@ -73,6 +73,23 @@ def test_recording_an_unknown_item_is_rejected(
         RecordWornOutfit(suggestions, items)(DAY, ids("tee", "jeans", "slippers"))
 
 
+def test_undoing_the_choice_saves_the_day_unsettled(
+    repos: tuple[InMemorySuggestions, InMemoryWardrobe],
+) -> None:
+    suggestions, items = repos
+    RecordWornOutfit(suggestions, items)(DAY, ids("dress", "boots", "coat"))
+
+    UndoChoice(suggestions)(DAY)
+
+    saved = suggestions.get(DAY)
+    assert saved is not None
+    assert saved.worn is None
+    with pytest.raises(NothingToUndo):
+        UndoChoice(suggestions)(DAY)
+
+
 def test_wearing_needs_a_curated_day() -> None:
     with pytest.raises(DayNotFound):
         ChooseOutfit(InMemorySuggestions())(DAY, 0)
+    with pytest.raises(DayNotFound):
+        UndoChoice(InMemorySuggestions())(DAY)

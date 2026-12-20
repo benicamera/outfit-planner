@@ -23,8 +23,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import IO, cast
 
-from outfit_planner.adapters.outbound.imaging.shrink import shrink
-from outfit_planner.application.ports import Image, ImageGenerationFailed, RenderJob
+from outfit_planner.adapters.outbound.imaging.shrink import UnusablePhoto, shrink
+from outfit_planner.application.ports import (
+    ApiKeyRefused,
+    Image,
+    ImageGenerationFailed,
+    RenderJob,
+)
 from outfit_planner.domain.errors import InvalidSettings
 from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode
 
@@ -38,6 +43,7 @@ MAX_IMAGE_BYTES = 32 * 1024 * 1024
 """A 4 MP PNG is at most about 16 MB, so anything bigger is not the image."""
 MAX_SAFETY_TOLERANCE = 5
 """The API takes 0 (strictest) to 6, but 6 only with an approved moderation policy."""
+MAX_RENDER_TIMEOUT_MIN = 24 * 60
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 """The only hosts the API key may go to over plain HTTP: a local stand-in for the API."""
 
@@ -122,6 +128,8 @@ class BflSettings:
     reference_max_pixels: int = 1024 * 1024
     """Each reference photo is shrunk to this many pixels: BFL bills input megapixels."""
     request_timeout_s: float = 30
+    render_timeout_min: int = 30
+    """A render still not done after this many minutes counts as failed."""
     scene_from_appointments: bool = False
     """Opt-in: set each image in a scene for the dress code the day's appointments ask for.
     Off, every image is set in the scene for a day without appointments."""
@@ -152,6 +160,8 @@ class BflSettings:
             raise InvalidSettings(f"output_format must be one of {sorted(MEDIA_TYPES)}")
         if self.request_timeout_s <= 0:
             raise InvalidSettings("request_timeout_s must be positive")
+        if not 1 <= self.render_timeout_min <= MAX_RENDER_TIMEOUT_MIN:
+            raise InvalidSettings(f"render_timeout_min must be 1 to {MAX_RENDER_TIMEOUT_MIN}")
         unknown = sorted(self.scenes.keys() - DEFAULT_SCENES.keys())
         if unknown:
             raise InvalidSettings(f"unknown scenes: {', '.join(unknown)}")
@@ -233,6 +243,17 @@ class BflFluxImageGenerator:
             raise ImageGenerationFailed(f"BFL ended the task with {status}{_detail(answer)}")
         return None
 
+    def credits(self) -> float:
+        """The account's credit balance. Asking costs nothing, so it is how the key is checked:
+        raises `ApiKeyRefused` when BFL refuses the key and `ImageGenerationFailed` when BFL
+        cannot answer."""
+        request = urllib.request.Request(f"{self.base_url}/v1/credits", headers=self._headers())
+        answer = _object(_json(self._fetch(request, MAX_JSON_BYTES)), "the credits")
+        balance = answer.get("credits")
+        if not isinstance(balance, int | float) or isinstance(balance, bool):
+            raise ImageGenerationFailed("BFL sent no credit balance")
+        return float(balance)
+
     def payload(
         self,
         items: Sequence[tuple[ClothingItem, Image]],
@@ -269,7 +290,10 @@ class BflFluxImageGenerator:
         return body
 
     def _reference(self, photo: Image) -> str:
-        return _base64(shrink(photo, self.settings.reference_max_pixels))
+        try:
+            return _base64(shrink(photo, self.settings.reference_max_pixels))
+        except UnusablePhoto as error:
+            raise ImageGenerationFailed(f"a reference photo {error}") from error
 
     def _post(self, url: str, payload: dict[str, object]) -> object:
         request = urllib.request.Request(
@@ -321,6 +345,8 @@ class BflFluxImageGenerator:
             message = f"BFL answered {error.code}: {_reason(error)}"
             if error.code == 429 or error.code >= 500:
                 raise _Transient(message) from error
+            if error.code in (401, 403):
+                raise ApiKeyRefused(message) from error
             raise ImageGenerationFailed(message) from error
         except (OSError, http.client.HTTPException) as error:
             raise _Transient(f"BFL is unreachable: {error}") from error

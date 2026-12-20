@@ -20,8 +20,9 @@
 </nav>
 {% endblock %}
 </header>
-{% with messages = get_flashed_messages() %}{% if messages %}
-<div class="notices" role="status">{% for message in messages %}<p>{{ message }}</p>{% endfor %}</div>
+{% with shown = notices() %}{% if shown %}
+<div class="notices" role="status">{% for notice in shown %}<div class="notice"><p>{{ notice.text }}</p>
+{%- if notice.undo %}<form method="post" action="{{ notice.undo }}"><button class="text-button">Undo</button></form>{% endif %}</div>{% endfor %}</div>
 {% endif %}{% endwith %}
 <main>
 {% block main %}{% endblock %}
