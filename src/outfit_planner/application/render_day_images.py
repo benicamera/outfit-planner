@@ -151,9 +151,9 @@ class RenderDayImages:
                 names = ", ".join(
                     item.details.name for item in sorted(render.items, key=item_order)
                 )
-                logger.warning("rendering %s did not start: %s", names, state.detail)
+                logger.warning("rendering %s did not start: %s", names, outcome.detail)
                 self.renders.put(render.key, outcome)
-                failures.append(state)
+                failures.append(outcome)
         return Started(started, failures)
 
     def _due(self, outfits: list[OutfitRender]) -> list[tuple[OutfitRender, int]]:
