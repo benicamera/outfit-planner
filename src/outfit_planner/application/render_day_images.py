@@ -99,7 +99,13 @@ class PlanDayRenders:
         for outfit in suggestion.current_round:
             items = self.wardrobe.get_many(outfit.item_ids)
             outfits.append(OutfitRender(outfit, items, outfit_key(items, occasion, person_ref)))
-        return DayRenders(occasion, person, person_ref, outfits, first_round=len(suggestion.rounds) == 1)
+        return DayRenders(
+            occasion,
+            person,
+            person_ref,
+            outfits,
+            first_round=len(suggestion.rounds) == 1,
+        )
 
 
 @dataclass(frozen=True)
