@@ -227,6 +227,15 @@ def test_flux_31_sends_references_in_the_images_array(bfl: FakeBfl) -> None:
     assert "seed" not in body
 
 
+@pytest.mark.parametrize(("model", "sent_tolerance"), [("flux-3.1-image", 4), ("flux-2-pro", 5)])
+def test_flux_31_gets_no_safety_tolerance_above_its_limit(
+    bfl: FakeBfl, model: str, sent_tolerance: int
+) -> None:
+    generator(bfl, model=model, safety_tolerance=5).start(outfit())
+
+    assert bfl.submitted[0]["safety_tolerance"] == sent_tolerance
+
+
 def test_flux_31_puts_the_users_photo_first_in_the_images_array(bfl: FakeBfl) -> None:
     generator(bfl, model="flux-3.1-image", try_on=False).start(outfit(), person=photo("me"))
 
@@ -324,7 +333,13 @@ def test_an_unknown_status_is_polled_again(bfl: FakeBfl) -> None:
     [
         (402, {"message": "Your account does not have enough credits"}, "402: Your account"),
         (403, {"detail": "Forbidden"}, "403: Forbidden"),
-        (422, {"detail": [{"loc": ["body", "width"], "msg": "bad"}]}, "422: .*width"),
+        (
+            422,
+            {"detail": [{"loc": ["body", "width"], "msg": "bad"}]},
+            r"422: body\.width: bad \(/v1/flux-2-pro\)$",
+        ),
+        (422, {"errors": ["images: too many"]}, "422: .*images: too many"),
+        (422, {"detail": []}, "422: Unprocessable .*detail"),
         (429, {"message": "Too many concurrent requests"}, "429: Too many"),
         (500, {"message": "boom"}, "500: boom"),
     ],
@@ -338,6 +353,23 @@ def test_a_refused_submission_fails_with_the_reason(
         render(generator(bfl), outfit())
 
     assert bfl.polls == 0
+
+
+def test_a_refusal_that_is_no_json_is_quoted(bfl: FakeBfl) -> None:
+    bfl.submit_reply = Reply(422, b"images[0] is not\n valid", "text/plain")
+
+    with pytest.raises(ImageGenerationFailed, match=r"422: .*images\[0\] is not valid"):
+        generator(bfl).start(outfit())
+
+
+def test_a_refusal_does_not_repeat_the_photo_it_refuses(bfl: FakeBfl) -> None:
+    refused = {"loc": ["body", "images", 0], "msg": "not an image", "input": "QUJD" * 9000}
+    bfl.submit_reply = reply(422, {"detail": [refused]})
+
+    with pytest.raises(ImageGenerationFailed, match=r"body\.images\.0: not an image") as failure:
+        generator(bfl).start(outfit())
+
+    assert "QUJD" not in str(failure.value)
 
 
 def test_a_wrong_key_fails(bfl: FakeBfl) -> None:
@@ -488,6 +520,9 @@ def test_the_users_photo_takes_a_reference_slot_from_the_items() -> None:
     [
         {"width": 770},
         {"height": 32},
+        {"model": "flux-3.1-image", "width": 400, "height": 400},
+        {"model": "flux-3.1-image", "width": 176, "height": 1408},
+        {"model": "flux-3.1-image", "width": 192, "height": 1600},
         {"width": 4096, "height": 4096},
         {"output_format": "webp"},
         {"endpoint": "ftp://api.bfl.ai"},

@@ -94,7 +94,10 @@ IMAGING_ROWS = {
     "width": ("Width", "In pixels, a multiple of 16."),
     "height": ("Height", "In pixels, a multiple of 16."),
     "output_format": ("Image format", "jpeg or png."),
-    "safety_tolerance": ("Safety tolerance", "0 is strictest."),
+    "safety_tolerance": (
+        "Safety tolerance",
+        "0 is strictest, 5 is loosest. FLUX 3.1 takes at most 4, so 5 counts as 4 there.",
+    ),
     "reference_max_pixels": (
         "Reference size (pixels)",
         "Each photo is shrunk to this many pixels, because the API bills by input size.",

@@ -49,6 +49,12 @@ TRY_ON_PATH = "flux-tools/vto-v2"
 MAX_INPUT_IMAGES = 8
 """The configured FLUX.2 endpoints take `input_image` through `input_image_8`."""
 FLUX_31_IMAGE = "flux-3.1-image"
+FLUX_31_MIN_PIXELS = 250_000
+FLUX_31_MIN_SIDE = 177
+FLUX_31_MAX_ASPECT = 8
+FLUX_31_MAX_SAFETY_TOLERANCE = 4
+"""FLUX 3.1 refuses 5, which FLUX.2 and the try-on take."""
+MAX_REASON_CHARS = 300
 MAX_PIXELS = 4 * 1024 * 1024
 MAX_JSON_BYTES = 1024 * 1024
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
@@ -174,6 +180,17 @@ class BflSettings:
             raise InvalidSettings("width and height must be multiples of 16, at least 64")
         if self.width * self.height > MAX_PIXELS:
             raise InvalidSettings("FLUX.2 renders at most 4 megapixels")
+        if self.model == FLUX_31_IMAGE:
+            short, long = sorted((self.width, self.height))
+            if short * long < FLUX_31_MIN_PIXELS or short < FLUX_31_MIN_SIDE:
+                raise InvalidSettings(
+                    f"width and height are too small for {FLUX_31_IMAGE}: at least "
+                    f"{FLUX_31_MIN_SIDE} each and {FLUX_31_MIN_PIXELS} pixels in all"
+                )
+            if long > FLUX_31_MAX_ASPECT * short:
+                raise InvalidSettings(
+                    f"width and height must be within {FLUX_31_MAX_ASPECT}:1 for {FLUX_31_IMAGE}"
+                )
         if not 0 <= self.safety_tolerance <= MAX_SAFETY_TOLERANCE:
             raise InvalidSettings(f"safety_tolerance must be 0 to {MAX_SAFETY_TOLERANCE}")
         if not 64 * 64 <= self.reference_max_pixels <= MAX_PIXELS:
@@ -335,6 +352,7 @@ class BflFluxImageGenerator:
             "safety_tolerance": settings.safety_tolerance,
         }
         if settings.model == FLUX_31_IMAGE:
+            body["safety_tolerance"] = min(settings.safety_tolerance, FLUX_31_MAX_SAFETY_TOLERANCE)
             body["images"] = ([self._reference(person)] if person is not None else []) + [
                 self._reference(photos[reference.item.id])
                 for reference in references
@@ -409,7 +427,8 @@ class BflFluxImageGenerator:
             with self.opener.open(request, timeout=self.settings.request_timeout_s) as response:
                 body = _read_limited(response, limit)
         except urllib.error.HTTPError as error:
-            message = f"BFL answered {error.code}: {_reason(error)}"
+            path = urllib.parse.urlsplit(request.full_url).path
+            message = f"BFL answered {error.code}: {_reason(error)} ({path})"
             if error.code == 429 or error.code >= 500:
                 raise _Transient(message) from error
             if error.code in (401, 403):
@@ -604,17 +623,40 @@ def _read_limited(response: IO[bytes], limit: int) -> bytes | None:
 
 def _reason(error: urllib.error.HTTPError) -> str:
     """BFL explains a refusal in JSON, as `{"message": ...}`, `{"error": ...}` or, for a
-    validation error, `{"detail": ...}`."""
+    validation error, `{"detail": ...}`. Any other answer is quoted, so the log still shows
+    what BFL sent."""
     try:
-        body: object = json.loads(_read_limited(error, MAX_JSON_BYTES) or b"")
-    except (ValueError, OSError):
-        return str(error.reason)
+        text = (_read_limited(error, MAX_JSON_BYTES) or b"").decode(errors="replace")
+    except (OSError, http.client.HTTPException):
+        text = ""
+    try:
+        body: object = json.loads(text)
+    except ValueError:
+        body = None
     if isinstance(body, dict):
         fields = cast(dict[str, object], body)
         for name in ("message", "error", "detail"):
             value = fields.get(name)
-            if isinstance(value, str) and value:
-                return value
             if value:
-                return json.dumps(value)
-    return str(error.reason)
+                return _shortened(_explained(value))
+    quoted = " ".join(text.split())
+    return _shortened(f"{error.reason}, {quoted or 'without an explanation'}")
+
+
+def _explained(value: object) -> str:
+    """A validation error names each refused field and why, without the `input` it may echo,
+    which can be a whole photo."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "; ".join(_explained(each) for each in cast(list[object], value))
+    if isinstance(value, dict):
+        fields = cast(dict[str, object], value)
+        where, why = fields.get("loc"), fields.get("msg")
+        if isinstance(where, list) and isinstance(why, str):
+            return f"{'.'.join(str(part) for part in cast(list[object], where))}: {why}"
+    return json.dumps(value)
+
+
+def _shortened(text: str) -> str:
+    return text if len(text) <= MAX_REASON_CHARS else f"{text[:MAX_REASON_CHARS]}…"
