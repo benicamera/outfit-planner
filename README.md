@@ -4,6 +4,15 @@ A web app that suggests what to wear. Every day it curates three outfits for you
 
 > **Status:** early development. You can use the app from a terminal or from a web page on your own machine. Outfit images are drawn with FLUX.2 [pro] once you give the app a BFL API key, or on your own photo with FLUX virtual try-on once you set one. Appointments come from your calendar once you give the app its private ICS link.
 
+## Showcase
+
+Give the app one photo of you, and it shows the day's outfits on you.
+
+| Your photo | Virtual try-on | Studio picture |
+| --- | --- | --- |
+| <img src="docs/showcase/your-photo.jpg" width="260" alt="A full-body photo of a person in a hallway, wearing a navy polo, light jeans and white socks"> | <img src="docs/showcase/try-on.webp" width="260" alt="The day page: the same person in the same hallway, now also wearing a red and black winter jacket, blue jeans and beige sneakers"> | <img src="docs/showcase/studio.webp" width="260" alt="The day page: the same person in a grey photo studio, wearing the winter jacket, light jeans and running shoes"> |
+| The photo you set once | Keeps your pose and background | Drawn in a neutral studio, with try-on turned off |
+
 ## How it works
 
 - **Your wardrobe:** you keep a collection of your clothes in the app; every outfit is put together from it.
