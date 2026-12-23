@@ -101,6 +101,17 @@ def test_trying_outfits_on_the_users_photo_is_on_until_it_is_turned_off(
     assert ticked not in page
 
 
+def test_the_model_setting_can_switch_between_flux_versions(
+    client: FlaskClient, data: Path
+) -> None:
+    for model in ("flux-3.1-image", "flux-2-pro"):
+        response = _save(client, imaging__model=model)
+
+        assert response.status_code == 302
+        assert load_settings(data / "settings.json").imaging.model == model
+        assert f'value="{model}"' in _page(client)
+
+
 def test_a_refused_form_saves_nothing_and_keeps_what_was_typed(
     client: FlaskClient, data: Path
 ) -> None:

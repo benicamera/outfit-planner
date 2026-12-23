@@ -209,6 +209,35 @@ def test_the_model_and_size_come_from_the_settings(bfl: FakeBfl) -> None:
     assert (bfl.submitted[0]["width"], bfl.submitted[0]["height"]) == (1024, 1024)
 
 
+def test_flux_31_sends_references_in_the_images_array(bfl: FakeBfl) -> None:
+    generator(bfl, model="flux-3.1-image").start(outfit())
+
+    assert bfl.submit_paths == ["/v1/flux-3.1-image"]
+    [body] = bfl.submitted
+    assert body["images"] == [
+        sent("grey-sweater"),
+        sent("blue-jeans"),
+        sent("white-sneakers"),
+    ]
+    assert body["width"] == 768
+    assert body["height"] == 1024
+    assert body["output_format"] == "jpeg"
+    assert "input_image" not in body
+    assert "disable_pup" not in body
+    assert "seed" not in body
+
+
+def test_flux_31_puts_the_users_photo_first_in_the_images_array(bfl: FakeBfl) -> None:
+    generator(bfl, model="flux-3.1-image", try_on=False).start(outfit(), person=photo("me"))
+
+    assert bfl.submitted[0]["images"] == [
+        sent("me"),
+        sent("grey-sweater"),
+        sent("blue-jeans"),
+        sent("white-sneakers"),
+    ]
+
+
 def test_start_submits_and_returns_without_polling(bfl: FakeBfl) -> None:
     job = generator(bfl).start(outfit()).job
 
