@@ -36,21 +36,34 @@ class UnusablePhoto(Exception):
 def shrink(image: Image, max_pixels: int) -> Image:
     """The photo with at most `max_pixels` pixels, as a JPEG unless it could stay as it was.
     Raises `UnusablePhoto`."""
-    raw = np.frombuffer(image.data, dtype=np.uint8)
-    unchanged = _decoded(raw, cv2.IMREAD_UNCHANGED)
-    height, width = unchanged.shape[:2]
+    pixels = upright_pixels(image)
+    height, width = pixels.shape[:2]
     if width * height <= max_pixels and _kept_as_is(image):
         return image
+    return as_jpeg(scaled_down(pixels, (max_pixels / (width * height)) ** 0.5))
+
+
+def upright_pixels(image: Image) -> MatLike:
+    """The photo decoded as 8-bit colour, turned upright as its EXIF orientation says, with
+    transparency laid on white. Raises `UnusablePhoto`."""
+    raw = np.frombuffer(image.data, dtype=np.uint8)
+    unchanged = _decoded(raw, cv2.IMREAD_UNCHANGED)
     if _has_alpha(unchanged):
-        pixels = _flatten(unchanged)
-    else:
-        del unchanged  # two decodes of a large photo need not fit in memory together
-        pixels = _oriented(raw)
-    scale = min(1.0, (max_pixels / (width * height)) ** 0.5)
-    if scale < 1.0:
-        height, width = pixels.shape[:2]
-        size = (max(1, int(width * scale)), max(1, int(height * scale)))
-        pixels = cv2.resize(pixels, size, interpolation=cv2.INTER_AREA)
+        return _flatten(unchanged)
+    del unchanged  # two decodes of a large photo need not fit in memory together
+    return _decoded(raw, cv2.IMREAD_COLOR)
+
+
+def scaled_down(pixels: MatLike, scale: float) -> MatLike:
+    """The pixels with both sides multiplied by `scale`, or as they are from a scale of 1."""
+    if scale >= 1.0:
+        return pixels
+    height, width = pixels.shape[:2]
+    size = (max(1, int(width * scale)), max(1, int(height * scale)))
+    return cv2.resize(pixels, size, interpolation=cv2.INTER_AREA)
+
+
+def as_jpeg(pixels: MatLike) -> Image:
     ok, encoded = cv2.imencode(".jpg", pixels, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
     if not ok:
         raise UnusablePhoto("could not be encoded as JPEG")
@@ -79,11 +92,6 @@ def _kept_as_is(image: Image) -> bool:
 
 def _has_alpha(pixels: MatLike) -> bool:
     return pixels.ndim == 3 and pixels.shape[2] == 4
-
-
-def _oriented(raw: NDArray[np.uint8]) -> MatLike:
-    """Decoded as 8-bit colour, turned upright as its EXIF orientation says."""
-    return _decoded(raw, cv2.IMREAD_COLOR)
 
 
 def _flatten(pixels: MatLike) -> MatLike:

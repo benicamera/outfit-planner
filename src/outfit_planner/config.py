@@ -7,7 +7,8 @@ the file has it, it replaces the whole default table, so a code it leaves out ha
 keywords. The `location` section places the user for the weather and the date of today:
 `{"latitude": 52.52, "longitude": 13.41, "timezone": "Europe/Berlin"}`. The `imaging`
 section holds any of the fields of `BflSettings`, the image generator's endpoint, model,
-output size and format, prompt upsampling, timeouts and `scenes` (one scene per dress code,
+output size and format, prompt upsampling, timeouts, `try_on` (draw the outfit on the user's
+photo with FLUX virtual try-on, on by default) and `scenes` (one scene per dress code,
 plus `none` for a day without appointments; a scene left out keeps its default) and
 `prompt_template`, the prompt sent to the model with the placeholders `{wearer}`, `{scene}`,
 `{items}` (required) and `{keep_person}`. The template may be one text or, easier to edit, a

@@ -1,10 +1,12 @@
 import base64
 import hashlib
+import struct
 from collections.abc import Iterator
 
 import cv2
 import numpy as np
 import pytest
+from cv2.typing import MatLike
 
 from outfit_planner.adapters.outbound.imaging.bfl_flux import (
     DEFAULT_SCENES,
@@ -128,7 +130,7 @@ def test_renders_an_outfit_from_its_photos(bfl: FakeBfl) -> None:
 def test_the_user_is_image_1_and_the_items_follow(bfl: FakeBfl) -> None:
     me = photo("me")
 
-    render(generator(bfl), outfit(), person=me)
+    render(generator(bfl, try_on=False), outfit(), person=me)
 
     [body] = bfl.submitted
     assert body["input_image"] == sent("me")
@@ -188,7 +190,8 @@ def test_the_default_template_gives_the_full_prompt() -> None:
 def test_a_prompt_template_from_the_settings_replaces_the_default(bfl: FakeBfl) -> None:
     template = "Editorial shot {{film}}: {wearer} {scene}.\n{items}\n{keep_person}No text."
 
-    render(generator(bfl, prompt_template=template), outfit(), person=photo("me"))
+    flux = generator(bfl, prompt_template=template, try_on=False)
+    render(flux, outfit(), person=photo("me"))
 
     assert bfl.submitted[0]["prompt"] == (
         f"Editorial shot {{film}}: The person from image 1 {DEFAULT_SCENES['none']}.\n"
@@ -565,3 +568,218 @@ def test_start_reports_the_cost_bfl_bills(
     bfl.submit_extra = extra
 
     assert generator(bfl).start(outfit()).credits == credits
+
+
+RED, GREEN, BLUE = (0, 0, 255), (0, 255, 0), (255, 0, 0)
+"""As OpenCV orders the channels: blue, green, red."""
+
+
+def solid(colour: tuple[int, int, int], height: int = 64, width: int = 64) -> MatLike:
+    return np.full((height, width, 3), colour, np.uint8)
+
+
+def encoded(pixels: MatLike, extension: str = ".png") -> Image:
+    ok, data = cv2.imencode(extension, pixels)
+    assert ok
+    return Image(data.tobytes(), "image/png" if extension == ".png" else "image/jpeg")
+
+
+def turned_right(photo: Image) -> Image:
+    """A JPEG that says in its EXIF data to be shown turned a quarter to the right."""
+    orientation = struct.pack("<2sHIHHHIII", b"II", 42, 8, 1, 0x0112, 3, 1, 6, 0)
+    exif = b"Exif\0\0" + orientation
+    segment = b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif
+    return Image(photo.data[:2] + segment + photo.data[2:], photo.media_type)
+
+
+def garments(top: Image, bottom: Image, shoes: Image) -> list[tuple[ClothingItem, Image]]:
+    """Out of order, so a test sees the order the adapter gives them."""
+    return [
+        (described("boots", Category.SHOES), shoes),
+        (described("tee", Category.TOP), top),
+        (described("jeans", Category.BOTTOM), bottom),
+    ]
+
+
+def sent_canvas(bfl: FakeBfl) -> MatLike:
+    [body] = bfl.submitted
+    data = base64.b64decode(str(body["garment"]))
+    assert data.startswith(b"\xff\xd8\xff")
+    pixels = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    assert pixels is not None
+    return pixels
+
+
+def box(canvas: MatLike, colour: tuple[int, int, int]) -> tuple[int, int, int, int]:
+    """Where the colour lies on the canvas: top, left, height and width."""
+    near = np.abs(canvas.astype(int) - np.array(colour)).max(axis=2) < 60
+    rows, columns = np.nonzero(near)
+    assert rows.size, f"{colour} is not on the canvas"
+    top, left = int(rows.min()), int(columns.min())
+    return top, left, int(rows.max()) - top + 1, int(columns.max()) - left + 1
+
+
+def test_with_a_photo_of_the_user_the_outfit_is_tried_on(bfl: FakeBfl) -> None:
+    image = render(generator(bfl, safety_tolerance=4), outfit(), person=photo("me"))
+
+    assert image == Image(JPEG, "image/jpeg")
+    assert bfl.submit_paths == ["/v1/flux-tools/vto-v2"]
+    [body] = bfl.submitted
+    assert body.keys() == {
+        "prompt",
+        "person",
+        "garment",
+        "output_format",
+        "safety_tolerance",
+        "seed",
+    }
+    assert body["person"] == sent("me")
+    assert body["output_format"] == "jpeg"
+    assert body["safety_tolerance"] == 4
+    assert body["prompt"] == (
+        "The person of image 1, maintaining exactly their face and pose, wearing the "
+        "grey sweater, blue jeans (slim fit) and white sneakers of image 2."
+    )
+
+
+def test_a_try_on_repeats_its_seed_for_the_same_outfit_only(bfl: FakeBfl) -> None:
+    flux = generator(bfl)
+    render(flux, outfit(), person=photo("me"))
+    render(flux, outfit(), person=photo("me"), occasion=DressCode.FORMAL)
+    render(flux, outfit()[:2], person=photo("me"))
+
+    first, again, other = (body["seed"] for body in bfl.submitted)
+    assert isinstance(first, int) and 0 <= first < 2**31
+    assert again == first
+    assert other != first
+
+
+def test_a_single_item_is_tried_on_from_its_own_photo(bfl: FakeBfl) -> None:
+    dress = described("dress", Category.ONE_PIECE, description="ankle-length,\n  loose  fit\n")
+
+    render(generator(bfl), [(dress, photo("dress"))], person=photo("me"))
+
+    [body] = bfl.submitted
+    assert body["garment"] == sent("dress")
+    assert body["prompt"] == (
+        "The person of image 1, maintaining exactly their face and pose, wearing the "
+        "dress (ankle-length, loose fit) of image 2."
+    )
+
+
+def test_the_garments_lie_apart_on_a_white_canvas_in_the_prompts_order(bfl: FakeBfl) -> None:
+    items = garments(encoded(solid(RED)), encoded(solid(GREEN)), encoded(solid(BLUE)))
+
+    render(generator(bfl), items, person=photo("me"))
+
+    canvas = sent_canvas(bfl)
+    top, bottom, shoes = (box(canvas, colour) for colour in (RED, GREEN, BLUE))
+    assert bottom[0] == pytest.approx(top[0], abs=2)
+    assert bottom[1] > top[1] + top[3] + 2
+    assert shoes[1] == pytest.approx(top[1], abs=2)
+    assert shoes[0] > top[0] + top[2] + 2
+    corners = [canvas[y, x] for y in (0, -1) for x in (0, -1)]
+    assert np.min(corners) > 245
+
+
+def test_small_garment_photos_are_not_enlarged(bfl: FakeBfl) -> None:
+    items = garments(encoded(solid(RED)), encoded(solid(GREEN)), encoded(solid(BLUE)))
+
+    render(generator(bfl), items, person=photo("me"))
+
+    canvas = sent_canvas(bfl)
+    assert box(canvas, RED)[2:] == pytest.approx((64, 64), abs=4)
+    assert max(canvas.shape[:2]) < 256
+
+
+def test_big_photos_are_shrunk_for_a_try_on(bfl: FakeBfl) -> None:
+    red, green, blue = (encoded(solid(c, 2000, 1000), ".jpg") for c in (RED, GREEN, BLUE))
+    budget = 256 * 256
+
+    flux = generator(bfl, reference_max_pixels=budget)
+    render(flux, garments(red, green, blue), person=red)
+
+    canvas = sent_canvas(bfl)
+    assert budget * 0.9 < canvas.shape[0] * canvas.shape[1] <= budget
+    for colour in (RED, GREEN, BLUE):
+        _, _, height, width = box(canvas, colour)
+        assert height / width == pytest.approx(2, abs=0.1)
+    person = base64.b64decode(str(bfl.submitted[0]["person"]))
+    pixels = cv2.imdecode(np.frombuffer(person, np.uint8), cv2.IMREAD_COLOR)
+    assert pixels is not None
+    assert budget * 0.9 < pixels.shape[0] * pixels.shape[1] <= budget
+
+
+def test_a_cut_out_lies_on_white_on_the_canvas(bfl: FakeBfl) -> None:
+    cut_out = np.zeros((64, 64, 4), np.uint8)
+    cut_out[:32] = (*RED, 255)  # the lower half is transparent black
+    items = garments(encoded(cut_out), encoded(solid(GREEN)), encoded(solid(BLUE)))
+
+    render(generator(bfl), items, person=photo("me"))
+
+    canvas = sent_canvas(bfl)
+    top, left, height, width = box(canvas, RED)
+    assert (height, width) == pytest.approx((32, 64), abs=4)
+    transparent_half = canvas[top + height + 8 : top + 60, left + 8 : left + 56]
+    assert transparent_half.min() > 245
+
+
+def test_a_photo_turned_by_its_exif_data_is_upright_on_the_canvas(bfl: FakeBfl) -> None:
+    lying = turned_right(encoded(solid(RED, height=32, width=64), ".jpg"))
+    items = garments(lying, encoded(solid(GREEN)), encoded(solid(BLUE)))
+
+    render(generator(bfl), items, person=photo("me"))
+
+    assert box(sent_canvas(bfl), RED)[2:] == pytest.approx((64, 32), abs=4)
+
+
+def test_every_item_is_on_the_canvas_however_many_there_are(bfl: FakeBfl) -> None:
+    colours = [
+        (blue, green, red) for blue in (0, 128, 255) for green in (0, 128, 255) for red in (0, 255)
+    ][: MAX_INPUT_IMAGES + 2]
+    items = [
+        (described(f"ring-{n:02}", Category.ACCESSORY), encoded(solid(colour)))
+        for n, colour in enumerate(colours)
+    ]
+
+    render(generator(bfl, max_references=2), items, person=photo("me"))
+
+    canvas = sent_canvas(bfl)
+    cell = canvas.shape[1] // 4
+    assert canvas.shape == (3 * cell, 4 * cell, 3)
+    centres = [
+        canvas[y, x]
+        for y in range(cell // 2, 3 * cell, cell)
+        for x in range(cell // 2, 4 * cell, cell)
+    ]
+    white = (255, 255, 255)
+    for centre, colour in zip(centres, [*colours, white, white], strict=True):
+        assert centre.tolist() == pytest.approx(colour, abs=8)
+    prompt = bfl.submitted[0]["prompt"]
+    assert isinstance(prompt, str)
+    assert "ring 08 and ring 09 of image 2." in prompt
+
+
+@pytest.mark.parametrize("options", [{"try_on": False}, {"scene_from_appointments": True}])
+def test_without_try_on_the_user_is_a_reference_image_of_flux_2(
+    bfl: FakeBfl, options: dict[str, object]
+) -> None:
+    render(generator(bfl, **options), outfit(), DressCode.BUSINESS, person=photo("me"))
+
+    assert bfl.submit_paths == ["/v1/flux-2-pro"]
+    [body] = bfl.submitted
+    assert body["input_image"] == sent("me")
+    assert body["input_image_2"] == sent("grey-sweater")
+    assert "person" not in body and "garment" not in body
+
+
+def test_an_unreadable_photo_is_not_submitted_for_a_try_on(bfl: FakeBfl) -> None:
+    broken = Image(b"not an image", "image/jpeg")
+    red = encoded(solid(RED))
+
+    with pytest.raises(ImageGenerationFailed, match="reference photo is not a"):
+        render(generator(bfl), garments(red, broken, red), person=photo("me"))
+    with pytest.raises(ImageGenerationFailed, match="reference photo is not a"):
+        render(generator(bfl), outfit(), person=broken)
+
+    assert bfl.submitted == []

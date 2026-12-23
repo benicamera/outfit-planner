@@ -75,6 +75,13 @@ CURATION_ROWS = {
     "least_chosen_factor": ("Least chosen factor", "Weight of the items you wear least often."),
 }
 IMAGING_ROWS = {
+    "try_on": (
+        "Try outfits on your own photo",
+        "With a photo of you, FLUX virtual try-on draws the outfit on it and keeps your face, "
+        "pose and background. A full-body photo works best. The model, number of reference photos, "
+        "size, scenes and prompt below then do not apply. It is not used while scenes follow "
+        "your appointments.",
+    ),
     "endpoint": ("Endpoint", "The image API's address, https only."),
     "model": ("Model", "The endpoint name of the model, such as flux-2-pro."),
     "max_references": (

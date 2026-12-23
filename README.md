@@ -2,7 +2,7 @@
 
 A web app that suggests what to wear. Every day it curates three outfits for you from your own clothing collection, and shows each one as an AI-generated image.
 
-> **Status:** early development. You can use the app from a terminal or from a web page on your own machine. Outfit images are drawn with FLUX.2 [pro] once you give the app a BFL API key. Appointments come from your calendar once you give the app its private ICS link.
+> **Status:** early development. You can use the app from a terminal or from a web page on your own machine. Outfit images are drawn with FLUX.2 [pro] once you give the app a BFL API key, or on your own photo with FLUX virtual try-on once you set one. Appointments come from your calendar once you give the app its private ICS link.
 
 ## How it works
 
@@ -52,6 +52,14 @@ uv run outfit-planner choose 2
 ```
 
 `today` curates the day once and shows the same outfits after that. `reroll` offers up to three new outfits until you choose one or have seen every outfit your wardrobe makes. `wore ITEM...` records an outfit that was not suggested. `undo choice` forgets what you wore, and `undo reroll` brings back the outfits shown before the last re-roll; the web UI offers the same as an Undo button in the notice after each action. `edit ITEM` changes an item (only what its options name, a new `--photo` included), `retire ITEM` stops suggesting it, and `unretire ITEM` brings it back; `items --retired` lists the retired items. Name an item by its name (in any case), its id or a prefix of the id that only it has, as `items` shows. Run `uv run outfit-planner --help` to see every command.
+
+To see the outfits on yourself, give the app a photo of you:
+
+```bash
+uv run outfit-planner me me.jpg
+```
+
+FLUX virtual try-on then draws each new outfit on that photo and keeps your face, pose and background. A full-body photo in plain, close-fitting clothes works best. To get studio pictures of you instead, turn off "Try outfits on your own photo" in Settings. Both send your photo to Black Forest Labs.
 
 To use the app in a browser, start the web UI and open http://127.0.0.1:8000:
 
