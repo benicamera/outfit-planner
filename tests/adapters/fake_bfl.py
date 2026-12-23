@@ -1,7 +1,7 @@
 """A local stand-in for the Black Forest Labs API, shaped after its OpenAPI schema
 (https://api.bfl.ai/openapi.json) and docs.bfl.ai.
 
-`POST /v1/<model>` checks the `x-key` header, records the JSON body and answers
+`POST /v1/<path of a model>` checks the `x-key` header, records the JSON body and answers
 `{"id", "polling_url"}`. `GET /v1/get_result?id=...` walks through `statuses`, one per poll,
 and repeats the last; a `Ready` answer carries `result.sample`, a URL on this server that
 serves `image` without asking for a key, like BFL's signed delivery URLs. `GET /v1/credits`

@@ -120,6 +120,7 @@ def test_whole_numbers_are_accepted_for_weights() -> None:
         {"imaging": {"scenes": {"party": "on a dance floor"}}},
         {"imaging": {"scenes": []}},
         {"imaging": {"scene_from_appointments": "yes"}},
+        {"imaging": {"try_on": "yes"}},
         {"imaging": {"prompt_template": 1}},
         {"imaging": {"prompt_template": ["{items}", 2]}},
         {"imaging": {"prompt_template": "no items here"}},
@@ -170,6 +171,7 @@ def test_the_imaging_section_is_read() -> None:
             "request_timeout_s": 60,
             "render_timeout_min": 45,
             "daily_budget_credits": 250,
+            "try_on": False,
             "scene_from_appointments": True,
             "scenes": {"business": "in a glass meeting room"},
         }
@@ -184,6 +186,7 @@ def test_the_imaging_section_is_read() -> None:
         request_timeout_s=60.0,
         render_timeout_min=45,
         daily_budget_credits=250.0,
+        try_on=False,
         scene_from_appointments=True,
         scenes={"business": "in a glass meeting room"},
     )

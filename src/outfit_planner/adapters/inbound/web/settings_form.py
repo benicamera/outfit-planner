@@ -75,6 +75,13 @@ CURATION_ROWS = {
     "least_chosen_factor": ("Least chosen factor", "Weight of the items you wear least often."),
 }
 IMAGING_ROWS = {
+    "try_on": (
+        "Try outfits on your own photo",
+        "With a photo of you, FLUX virtual try-on draws the outfit on it and keeps your face, "
+        "pose and background. A full-body photo works best. The model, number of reference photos, "
+        "size, scenes and prompt below then do not apply. It is not used while scenes follow "
+        "your appointments.",
+    ),
     "endpoint": ("Endpoint", "The image API's address, https only."),
     "model": (
         "Model",
@@ -87,7 +94,10 @@ IMAGING_ROWS = {
     "width": ("Width", "In pixels, a multiple of 16."),
     "height": ("Height", "In pixels, a multiple of 16."),
     "output_format": ("Image format", "jpeg or png."),
-    "safety_tolerance": ("Safety tolerance", "0 is strictest."),
+    "safety_tolerance": (
+        "Safety tolerance",
+        "0 is strictest, 5 is loosest. FLUX 3.1 takes at most 4, so 5 counts as 4 there.",
+    ),
     "reference_max_pixels": (
         "Reference size (pixels)",
         "Each photo is shrunk to this many pixels, because the API bills by input size.",

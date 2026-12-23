@@ -481,7 +481,11 @@ def _parser() -> argparse.ArgumentParser:
         help="how often to collect finished images (default: every minute)",
     )
     me = command("me", _me, "set a photo of you, which outfit images show wearing the outfit")
-    me.add_argument("photo", type=Path, help="an image file of you, ideally full-body")
+    me.add_argument(
+        "photo",
+        type=Path,
+        help="an image file of you, ideally full-body in plain, close-fitting clothes",
+    )
     about = "serve the web UI on this machine until stopped with Ctrl+C"
     serve = commands.add_parser("serve", help=about, description=about)
     serve.set_defaults(serve=True)

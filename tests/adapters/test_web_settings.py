@@ -87,6 +87,20 @@ def test_saving_stores_the_settings_and_the_page_shows_them(
     assert 'value="30"' in page
 
 
+def test_trying_outfits_on_the_users_photo_is_on_until_it_is_turned_off(
+    client: FlaskClient, data: Path
+) -> None:
+    ticked = 'name="imaging.try_on" checked'
+    assert ticked in _page(client)
+
+    _save(client, imaging__try_on="")
+
+    assert not load_settings(data / "settings.json").imaging.try_on
+    page = _page(client)
+    assert 'name="imaging.try_on"' in page
+    assert ticked not in page
+
+
 def test_the_model_setting_can_switch_between_flux_versions(
     client: FlaskClient, data: Path
 ) -> None:

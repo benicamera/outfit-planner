@@ -2,7 +2,10 @@
 {% block title %}Settings{% endblock %}
 {% macro row(r) %}
 {% if r.kind == 'check' %}
-<label class="check"><input type="checkbox" name="{{ r.name }}"{% if r.value %} checked{% endif %}>{{ r.label }}</label>
+<div class="field">
+<label class="check"><input type="checkbox" name="{{ r.name }}"{% if r.value %} checked{% endif %}{% if r.hint %} aria-describedby="{{ r.name }}-hint"{% endif %}>{{ r.label }}</label>
+{% if r.hint %}<small id="{{ r.name }}-hint">{{ r.hint }}</small>{% endif %}
+</div>
 {% else %}
 <div class="field">
 <label for="{{ r.name }}">{{ r.label }}</label>

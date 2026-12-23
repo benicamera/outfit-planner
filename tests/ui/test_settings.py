@@ -69,6 +69,24 @@ def test_a_key_bfl_refuses_is_saved_and_the_page_says_so(
     assert (data / "bfl_api_key").read_text().strip() == KEY
 
 
+def test_trying_outfits_on_the_users_photo_can_be_turned_off(
+    site: str, data: Path, phone: Page
+) -> None:
+    phone.goto(f"{site}/settings")
+    phone.get_by_text("Pictures", exact=True).click()
+    try_on = phone.get_by_label("Try outfits on your own photo")
+    expect(try_on).to_be_checked()
+    expect(phone.get_by_text("A full-body photo works best.")).to_be_visible()
+    try_on.uncheck()
+
+    phone.get_by_role("button", name="Save settings").click()
+
+    expect(phone.get_by_text("Saved your settings.")).to_be_visible()
+    assert not load_settings(data / "settings.json").imaging.try_on
+    phone.get_by_text("Pictures", exact=True).click()
+    expect(try_on).not_to_be_checked()
+
+
 def test_a_refused_form_says_why_and_keeps_what_was_typed(site: str, desktop: Page) -> None:
     desktop.goto(f"{site}/settings")
     desktop.get_by_text("Curation").click()

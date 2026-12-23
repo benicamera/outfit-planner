@@ -1,4 +1,10 @@
-"""Outfit images from the Black Forest Labs API (https://api.bfl.ai), FLUX.2 [pro] by default.
+"""Outfit images from the Black Forest Labs API (https://api.bfl.ai).
+
+With a photo of the user, FLUX virtual try-on draws the outfit on that photo, following
+https://docs.bfl.ai/flux_tools/flux_vto: the item photos are merged on one white canvas and the
+prompt names each garment. It keeps the photo's own background, so it is not used while scenes
+follow the appointments. Every other image comes from the configured model, FLUX.2 [pro] by
+default or FLUX 3.1, with the photos as separate reference images.
 
 The API is asynchronous: a POST to the model's endpoint answers `{"id", "polling_url"}`, the
 polling URL answers `{"status": "Pending"}` until it answers `{"status": "Ready", "result":
@@ -24,6 +30,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import IO, cast
 
+from outfit_planner.adapters.outbound.imaging.collage import collage
 from outfit_planner.adapters.outbound.imaging.shrink import UnusablePhoto, shrink
 from outfit_planner.application.ports import (
     ApiKeyRefused,
@@ -38,9 +45,16 @@ from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode
 
 logger = logging.getLogger(__name__)
 
+TRY_ON_PATH = "flux-tools/vto-v2"
 MAX_INPUT_IMAGES = 8
 """The configured FLUX.2 endpoints take `input_image` through `input_image_8`."""
 FLUX_31_IMAGE = "flux-3.1-image"
+FLUX_31_MIN_PIXELS = 250_000
+FLUX_31_MIN_SIDE = 177
+FLUX_31_MAX_ASPECT = 8
+FLUX_31_MAX_SAFETY_TOLERANCE = 4
+"""FLUX 3.1 refuses 5, which FLUX.2 and the try-on take."""
+MAX_REASON_CHARS = 300
 MAX_PIXELS = 4 * 1024 * 1024
 MAX_JSON_BYTES = 1024 * 1024
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
@@ -125,6 +139,10 @@ class BflSettings:
     a secret, so it is not here: the composition root takes it from the environment."""
 
     endpoint: str = "https://api.bfl.ai"
+    try_on: bool = True
+    """Draw the outfit on the user's photo, when there is one, with FLUX virtual try-on. The
+    model, reference count, size, scenes and prompt below then do not apply. Without effect
+    while `scene_from_appointments` is on: a try-on keeps the photo's own background."""
     model: str = "flux-2-pro"
     max_references: int = MAX_INPUT_IMAGES
     width: int = 768
@@ -162,6 +180,17 @@ class BflSettings:
             raise InvalidSettings("width and height must be multiples of 16, at least 64")
         if self.width * self.height > MAX_PIXELS:
             raise InvalidSettings("FLUX.2 renders at most 4 megapixels")
+        if self.model == FLUX_31_IMAGE:
+            short, long = sorted((self.width, self.height))
+            if short * long < FLUX_31_MIN_PIXELS or short < FLUX_31_MIN_SIDE:
+                raise InvalidSettings(
+                    f"width and height are too small for {FLUX_31_IMAGE}: at least "
+                    f"{FLUX_31_MIN_SIDE} each and {FLUX_31_MIN_PIXELS} pixels in all"
+                )
+            if long > FLUX_31_MAX_ASPECT * short:
+                raise InvalidSettings(
+                    f"width and height must be within {FLUX_31_MAX_ASPECT}:1 for {FLUX_31_IMAGE}"
+                )
         if not 0 <= self.safety_tolerance <= MAX_SAFETY_TOLERANCE:
             raise InvalidSettings(f"safety_tolerance must be 0 to {MAX_SAFETY_TOLERANCE}")
         if not 64 * 64 <= self.reference_max_pixels <= MAX_PIXELS:
@@ -196,7 +225,9 @@ class Reference:
 
 
 class BflFluxImageGenerator:
-    """Satisfies `OutfitImageGenerator` with FLUX.2 or FLUX 3.1 image models."""
+    """Satisfies `OutfitImageGenerator` with FLUX virtual try-on on the photo of the user, or
+    with FLUX.2 or FLUX 3.1, which get the item photos (and the user's, if any) as reference
+    images."""
 
     def __init__(self, api_key: str, settings: BflSettings | None = None) -> None:
         if not api_key:
@@ -216,9 +247,8 @@ class BflFluxImageGenerator:
         cost in credits that BFL reports for the task."""
         if not items:
             raise ImageGenerationFailed("an outfit without items cannot be rendered")
-        payload = self.payload(items, occasion, person)
-        url = f"{self.base_url}/v1/{self.settings.model}"
-        submitted = _object(self._post(url, payload), "the submission")
+        path, payload = self.payload(items, occasion, person)
+        submitted = _object(self._post(f"{self.base_url}/v1/{path}", payload), "the submission")
         cost = submitted.get("cost")
         logger.info(
             "BFL task %s: %s credits, %s input MP, %s output MP",
@@ -275,6 +305,35 @@ class BflFluxImageGenerator:
         items: Sequence[tuple[ClothingItem, Image]],
         occasion: DressCode | None = None,
         person: Image | None = None,
+    ) -> tuple[str, dict[str, object]]:
+        """The model's path and its JSON body: the prompt, the photos (shrunk to the pixel
+        budget) and the output settings. Where the model takes a seed, it is derived from the
+        rest of the body, so the same outfit in the same scene renders the same way again."""
+        settings = self.settings
+        if person is not None and settings.try_on and not settings.scene_from_appointments:
+            return TRY_ON_PATH, self._try_on(items, person)
+        return settings.model, self._generation(items, occasion, person)
+
+    def _try_on(
+        self, items: Sequence[tuple[ClothingItem, Image]], person: Image
+    ) -> dict[str, object]:
+        photos = {item.id: photo for item, photo in items}
+        garments = in_order([item for item, _ in items])
+        body: dict[str, object] = {
+            "prompt": build_try_on_prompt(garments),
+            "person": self._reference(person),
+            "garment": self._reference(*(photos[garment.id] for garment in garments)),
+            "output_format": self.settings.output_format,
+            "safety_tolerance": self.settings.safety_tolerance,
+        }
+        body["seed"] = _seed(body)
+        return body
+
+    def _generation(
+        self,
+        items: Sequence[tuple[ClothingItem, Image]],
+        occasion: DressCode | None,
+        person: Image | None,
     ) -> dict[str, object]:
         """The JSON body for the selected model, with the photos shrunk to the pixel budget."""
         settings = self.settings
@@ -293,6 +352,7 @@ class BflFluxImageGenerator:
             "safety_tolerance": settings.safety_tolerance,
         }
         if settings.model == FLUX_31_IMAGE:
+            body["safety_tolerance"] = min(settings.safety_tolerance, FLUX_31_MAX_SAFETY_TOLERANCE)
             body["images"] = ([self._reference(person)] if person is not None else []) + [
                 self._reference(photos[reference.item.id])
                 for reference in references
@@ -310,9 +370,13 @@ class BflFluxImageGenerator:
             body["seed"] = _seed(body)
         return body
 
-    def _reference(self, photo: Image) -> str:
+    def _reference(self, *photos: Image) -> str:
+        """One photo, or several merged on one canvas, within the pixel budget."""
+        budget = self.settings.reference_max_pixels
         try:
-            return _base64(shrink(photo, self.settings.reference_max_pixels))
+            return _base64(
+                shrink(photos[0], budget) if len(photos) == 1 else collage(photos, budget)
+            )
         except UnusablePhoto as error:
             raise ImageGenerationFailed(f"a reference photo {error}") from error
 
@@ -363,7 +427,8 @@ class BflFluxImageGenerator:
             with self.opener.open(request, timeout=self.settings.request_timeout_s) as response:
                 body = _read_limited(response, limit)
         except urllib.error.HTTPError as error:
-            message = f"BFL answered {error.code}: {_reason(error)}"
+            path = urllib.parse.urlsplit(request.full_url).path
+            message = f"BFL answered {error.code}: {_reason(error)} ({path})"
             if error.code == 429 or error.code >= 500:
                 raise _Transient(message) from error
             if error.code in (401, 403):
@@ -416,15 +481,19 @@ class _KeyGuard(urllib.request.HTTPRedirectHandler):
         return redirected
 
 
+def in_order(items: Sequence[ClothingItem]) -> list[ClothingItem]:
+    """The items as a prompt names them and their photos follow each other."""
+    return sorted(items, key=lambda item: (ORDER.index(item.category), item.id))
+
+
 def assign_references(
     items: Sequence[ClothingItem], first: int = 1, last: int = MAX_INPUT_IMAGES
 ) -> list[Reference]:
     """Orders the items as the prompt names them and numbers them as reference images from
     `first` to `last`; any further items (accessories, by the order) are named in text only."""
-    ordered = sorted(items, key=lambda item: (ORDER.index(item.category), item.id))
     return [
         Reference(item, first + position if first + position <= last else None)
-        for position, item in enumerate(ordered)
+        for position, item in enumerate(in_order(items))
     ]
 
 
@@ -470,6 +539,22 @@ def build_prompt(
             "Keep the face, hair and body of the person from image 1. " if with_person else ""
         ),
     )
+
+
+def build_try_on_prompt(garments: Sequence[ClothingItem]) -> str:
+    """The prompt formula of BFL's try-on guide, which asks for a concise description of each
+    garment, such as its fit."""
+    *others, last = [_garment(garment) for garment in garments]
+    named = f"{', '.join(others)} and {last}" if others else last
+    return (
+        "The person of image 1, maintaining exactly their face and pose, "
+        f"wearing the {named} of image 2."
+    )
+
+
+def _garment(item: ClothingItem) -> str:
+    description = " ".join(item.details.description.split())
+    return f"{item.details.name} ({description})" if description else item.details.name
 
 
 def _describe(reference: Reference) -> str:
@@ -538,17 +623,40 @@ def _read_limited(response: IO[bytes], limit: int) -> bytes | None:
 
 def _reason(error: urllib.error.HTTPError) -> str:
     """BFL explains a refusal in JSON, as `{"message": ...}`, `{"error": ...}` or, for a
-    validation error, `{"detail": ...}`."""
+    validation error, `{"detail": ...}`. Any other answer is quoted, so the log still shows
+    what BFL sent."""
     try:
-        body: object = json.loads(_read_limited(error, MAX_JSON_BYTES) or b"")
-    except (ValueError, OSError):
-        return str(error.reason)
+        text = (_read_limited(error, MAX_JSON_BYTES) or b"").decode(errors="replace")
+    except (OSError, http.client.HTTPException):
+        text = ""
+    try:
+        body: object = json.loads(text)
+    except ValueError:
+        body = None
     if isinstance(body, dict):
         fields = cast(dict[str, object], body)
         for name in ("message", "error", "detail"):
             value = fields.get(name)
-            if isinstance(value, str) and value:
-                return value
             if value:
-                return json.dumps(value)
-    return str(error.reason)
+                return _shortened(_explained(value))
+    quoted = " ".join(text.split())
+    return _shortened(f"{error.reason}, {quoted or 'without an explanation'}")
+
+
+def _explained(value: object) -> str:
+    """A validation error names each refused field and why, without the `input` it may echo,
+    which can be a whole photo."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "; ".join(_explained(each) for each in cast(list[object], value))
+    if isinstance(value, dict):
+        fields = cast(dict[str, object], value)
+        where, why = fields.get("loc"), fields.get("msg")
+        if isinstance(where, list) and isinstance(why, str):
+            return f"{'.'.join(str(part) for part in cast(list[object], where))}: {why}"
+    return json.dumps(value)
+
+
+def _shortened(text: str) -> str:
+    return text if len(text) <= MAX_REASON_CHARS else f"{text[:MAX_REASON_CHARS]}…"

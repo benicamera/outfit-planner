@@ -17,7 +17,7 @@ from outfit_planner.adapters.inbound.web.format import day_title
 from outfit_planner.application.ports import Image
 from outfit_planner.bootstrap import build_app
 from outfit_planner.config import Settings, save_settings
-from outfit_planner.domain.wardrobe import DressCode, ItemDetails
+from outfit_planner.domain.wardrobe import Category, DressCode, ItemDetails
 from tests.adapters.fake_bfl import API_KEY, FakeBfl, running
 from tests.adapters.test_web import SAME_SITE, WARDROBE, text
 from tests.fakes import FixedClock
@@ -25,6 +25,8 @@ from tests.fakes import FixedClock
 TODAY = date.today()
 YESTERDAY = TODAY - timedelta(days=1)
 TOMORROW = TODAY + timedelta(days=1)
+SCARF = ("scarf", Category.ACCESSORY, 3, False)
+EVERY_NAME = [name for name, *_ in WARDROBE]
 JPEG = b"\xff\xd8\xff\xe0an outfit image"
 
 
@@ -37,11 +39,11 @@ def data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def stocked(folder: Path, *names: str) -> Path:
     """A set-up data folder, with the default settings and the items of
-    `tests.adapters.test_web`'s wardrobe with these names, or all of them."""
+    `tests.adapters.test_web`'s wardrobe (or the scarf) with these names, or all but the scarf."""
     app = build_app(folder)
     save_settings(folder / "settings.json", Settings())
-    for shade, (name, category, warmth, dry) in enumerate(WARDROBE):
-        if names and name not in names:
+    for shade, (name, category, warmth, dry) in enumerate([*WARDROBE, SCARF]):
+        if name not in (names or EVERY_NAME):
             continue
         ok, photo = cv2.imencode(".png", np.full((8, 8, 3), shade * 16, dtype=np.uint8))
         assert ok
@@ -118,9 +120,12 @@ def test_what_was_worn_on_a_past_day_is_recorded_on_its_form(
     client: FlaskClient, data: Path
 ) -> None:
     lived(data, YESTERDAY, wore=1)
-    app = build_app(data)
+    # added after the day was curated, so no outfit it offered can be the one worn
+    stocked(data, "scarf")
     chosen = [
-        item.id for item in app.wardrobe.active_items() if item.details.name in {"dress", "boots"}
+        item.id
+        for item in build_app(data).wardrobe.active_items()
+        if item.details.name in {"dress", "boots", "scarf"}
     ]
 
     form = text(page(client, f"/day/{YESTERDAY}/wore"))
@@ -128,8 +133,8 @@ def test_what_was_worn_on_a_past_day_is_recorded_on_its_form(
 
     assert "What did you wear yesterday?" in form
     assert response.location == f"/day/{YESTERDAY}"
-    assert worn(data, YESTERDAY) == ["boots", "dress"]
-    assert "You wore something else yesterday: dress, boots." in text(
+    assert worn(data, YESTERDAY) == ["boots", "dress", "scarf"]
+    assert "You wore something else yesterday: dress, boots, scarf." in text(
         page(client, response.location)
     )
 
