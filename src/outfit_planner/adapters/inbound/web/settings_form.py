@@ -76,7 +76,10 @@ CURATION_ROWS = {
 }
 IMAGING_ROWS = {
     "endpoint": ("Endpoint", "The image API's address, https only."),
-    "model": ("Model", "The endpoint name of the model, such as flux-2-pro."),
+    "model": (
+        "Model",
+        "The endpoint name of the model, such as flux-2-pro or flux-3.1-image.",
+    ),
     "max_references": (
         "Reference photos",
         "How many item photos go to the model with each outfit.",

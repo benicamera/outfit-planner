@@ -281,6 +281,7 @@ Flows:
 
 ## 8. Decisions
 
+- **FLUX 3.1 image requests** (decided 2026-12-21). The Settings page can switch between `flux-2-pro` and `flux-3.1-image`. For `flux-3.1-image`, the adapter sends reference photos in the endpoint's `images` array and omits FLUX.2-only fields (`disable_pup` and `seed`); other configured models keep the FLUX.2 request shape.
 - **Single user** (decided 2026-12-17). There is no `UserId` in the domain, the ports or the stored data. The user's location and time zone are app configuration. Supporting several users later would mean adding a `UserId` to every port and to `DailySuggestion`, plus a data migration.
 - **Rule-based curation first** (decided 2026-12-17). `RuleBasedCurator` in the domain is the only curator for now. An LLM curator may come later as an adapter in `adapters/outbound/curation/`, implementing the same `OutfitCurator` port, with no change to the use cases.
 - **Re-roll, keeping rejected outfits** (decided 2026-12-17). The user can ask for three new outfits until something is worn that day. Each re-roll adds a round; earlier rounds are kept in the history.
