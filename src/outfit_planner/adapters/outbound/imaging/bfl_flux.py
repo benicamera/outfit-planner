@@ -39,7 +39,8 @@ from outfit_planner.domain.wardrobe import Category, ClothingItem, DressCode
 logger = logging.getLogger(__name__)
 
 MAX_INPUT_IMAGES = 8
-"""FLUX.2 [pro] takes `input_image` and `input_image_2` to `input_image_8`."""
+"""The configured FLUX.2 endpoints take `input_image` through `input_image_8`."""
+FLUX_31_IMAGE = "flux-3.1-image"
 MAX_PIXELS = 4 * 1024 * 1024
 MAX_JSON_BYTES = 1024 * 1024
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
@@ -195,8 +196,7 @@ class Reference:
 
 
 class BflFluxImageGenerator:
-    """Satisfies `OutfitImageGenerator` with FLUX.2: the photo of the user, when there is one,
-    and the item photos are the reference images."""
+    """Satisfies `OutfitImageGenerator` with FLUX.2 or FLUX 3.1 image models."""
 
     def __init__(self, api_key: str, settings: BflSettings | None = None) -> None:
         if not api_key:
@@ -276,9 +276,7 @@ class BflFluxImageGenerator:
         occasion: DressCode | None = None,
         person: Image | None = None,
     ) -> dict[str, object]:
-        """The JSON body for the model: the prompt, the photos (shrunk to the pixel budget)
-        and the output settings. The seed is derived from the rest of the body, so the same
-        outfit in the same scene renders the same way again."""
+        """The JSON body for the selected model, with the photos shrunk to the pixel budget."""
         settings = self.settings
         photos = {item.id: photo for item, photo in items}
         first_item = 1 if person is None else 2
@@ -294,15 +292,22 @@ class BflFluxImageGenerator:
             "output_format": settings.output_format,
             "safety_tolerance": settings.safety_tolerance,
         }
-        if not settings.prompt_upsampling:
-            body["disable_pup"] = True
-        if person is not None:
-            body[_input_field(1)] = self._reference(person)
-        for reference in references:
-            if reference.image_number is not None:
-                photo = photos[reference.item.id]
-                body[_input_field(reference.image_number)] = self._reference(photo)
-        body["seed"] = _seed(body)
+        if settings.model == FLUX_31_IMAGE:
+            body["images"] = ([self._reference(person)] if person is not None else []) + [
+                self._reference(photos[reference.item.id])
+                for reference in references
+                if reference.image_number is not None
+            ]
+        else:
+            if not settings.prompt_upsampling:
+                body["disable_pup"] = True
+            if person is not None:
+                body[_input_field(1)] = self._reference(person)
+            for reference in references:
+                if reference.image_number is not None:
+                    photo = photos[reference.item.id]
+                    body[_input_field(reference.image_number)] = self._reference(photo)
+            body["seed"] = _seed(body)
         return body
 
     def _reference(self, photo: Image) -> str:
